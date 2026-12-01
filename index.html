@@ -987,6 +987,7 @@
           <span id="nav-user-name">Arjun (Sales)</span>
         </div>
         <button class="btn btn-outline btn-sm" onclick="manualSync()" title="Reload latest data from other sessions">🔄 Sync</button>
+        <button class="btn btn-outline btn-sm" onclick="openMyAccount()" title="Change your username or password">👤 My Account</button>
         <button class="btn btn-outline btn-sm" onclick="handleLogout()">Logout</button>
       </div>
     </header>
@@ -1438,6 +1439,98 @@
       if(location.protocol!=='file:') { location.replace('signin.html'); return; }
       document.getElementById('login-page').style.display='flex'; initSignIn();
     }
+    /* ===== MY ACCOUNT: every signed-in person can change their own username / password ===== */
+    function openMyAccount() {
+      const me = signedInUser(); if (!me) return;
+      if (document.getElementById('my-account-modal')) return;
+      const owner = me.username.toLowerCase() === 'shahinsha';
+      const wrap = document.createElement('div');
+      wrap.id = 'my-account-modal';
+      wrap.setAttribute('role', 'dialog'); wrap.setAttribute('aria-modal', 'true');
+      wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.5); z-index:400; display:flex; align-items:center; justify-content:center; padding:16px;';
+      wrap.innerHTML = `
+        <form id="my-account-form" style="background:#fff; border-radius:14px; max-width:440px; width:100%; padding:24px; box-shadow:0 20px 60px rgba(0,0,0,0.3); max-height:90dvh; overflow:auto;">
+          <b style="display:block; font-size:17px; margin-bottom:4px;">👤 My Account</b>
+          <p style="font-size:13px; color:#64748B; margin:0 0 16px;">${htmlEscape(me.name || me.username)} · ${htmlEscape(ROLES[me.role].label)}</p>
+          <div class="form-group"><label for="acc-username">Username</label>
+            <input id="acc-username" class="form-control" autocomplete="username" value="${htmlEscape(me.username)}" pattern="[A-Za-z0-9_.-]{2,50}" ${owner ? 'readonly title="The owner account username cannot be changed"' : ''} required>
+            ${owner ? '<small style="color:#64748B;">The owner account username cannot be changed.</small>' : '<small style="color:#64748B;">2-50 letters, numbers, dot, dash or underscore.</small>'}</div>
+          <div class="form-group"><label for="acc-newpass">New password <small style="font-weight:400; color:#64748B;">(leave blank to keep it)</small></label>
+            <input id="acc-newpass" type="password" class="form-control" autocomplete="new-password" minlength="8"></div>
+          <div class="form-group"><label for="acc-newpass2">Re-enter new password</label>
+            <input id="acc-newpass2" type="password" class="form-control" autocomplete="new-password"></div>
+          <div class="form-group" style="margin-top:6px; padding-top:12px; border-top:1px solid var(--border);"><label for="acc-curpass">Current password *</label>
+            <input id="acc-curpass" type="password" class="form-control" autocomplete="current-password" required></div>
+          <div id="acc-msg" role="status" style="min-height:18px; font-size:13px; color:#DC2626; font-weight:600;"></div>
+          <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:12px;">
+            <button type="button" class="btn btn-outline" id="acc-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="acc-save">Save changes</button>
+          </div>
+        </form>`;
+      document.body.appendChild(wrap);
+      const close = () => wrap.remove();
+      wrap.querySelector('#acc-cancel').onclick = close;
+      wrap.addEventListener('click', e => { if (e.target === wrap) close(); });
+      wrap.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+      wrap.querySelector('#my-account-form').onsubmit = e => { e.preventDefault(); saveMyAccount(); };
+      setTimeout(() => wrap.querySelector(owner ? '#acc-newpass' : '#acc-username').focus(), 0);
+    }
+
+    async function saveMyAccount() {
+      const me = signedInUser(); if (!me) return;
+      const msg = text => { document.getElementById('acc-msg').textContent = text; };
+      const newUsername = document.getElementById('acc-username').value.trim().toLowerCase();
+      const newPassword = document.getElementById('acc-newpass').value;
+      const currentPassword = document.getElementById('acc-curpass').value;
+      const renaming = newUsername !== me.username.toLowerCase();
+      if (!/^[a-z0-9_.-]{2,50}$/.test(newUsername)) { msg('Username: 2-50 letters, numbers, dot, dash or underscore.'); return; }
+      if (newPassword && newPassword.length < 8) { msg('Use at least 8 characters for the new password.'); return; }
+      if (newPassword !== document.getElementById('acc-newpass2').value) { msg('The new passwords do not match.'); return; }
+      if (!renaming && !newPassword) { msg('Change your username or enter a new password.'); return; }
+      if (!currentPassword) { msg('Enter your current password to confirm.'); return; }
+      if (__bookingDirty && !confirm('You have unsaved booking changes. Saving your account reloads the page and they will be lost. Continue?')) return;
+      const btn = document.getElementById('acc-save'); btn.disabled = true; btn.textContent = 'Saving…';
+      try {
+        if (typeof cloudToken === 'function' && cloudToken()) {
+          const res = await fetch('/api/auth', { method: 'POST', cache: 'no-store',
+            headers: cloudHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ action: 'updateAccount', currentPassword, newUsername, newPassword }) });
+          let data = {}; try { data = await res.json(); } catch (_) {}
+          if (!res.ok || !data.token) { msg(data.error || 'Could not save. Please try again.'); return; }
+          // Switch this tab to the updated account, then download the renamed data
+          // before saving anything (so old owner names are never pushed back).
+          setCloudToken(data.token);
+          const local = loadUsers().map(x => x.username === me.username ? data.user : x);
+          localStorage.setItem(USERS_KEY, JSON.stringify(local));
+          createAuthSession(data.user, { id: null, expiresAt: data.expiresAt });
+          CLOUD_LAST = 0; await cloudPull(); refreshFromStorage();
+        } else {
+          // Local copy of the portal (no cloud): update this browser's accounts.
+          const users = loadUsers(), u = users.find(x => x.username === me.username);
+          if (!u || u.password !== currentPassword) { msg('Your current password is incorrect.'); return; }
+          if (renaming && me.username.toLowerCase() === 'shahinsha') { msg('The owner account username cannot be changed.'); return; }
+          if (renaming && users.some(x => x !== u && x.username.toLowerCase() === newUsername)) { msg('That username is already taken. Choose another one.'); return; }
+          const oldName = u.username;
+          if (renaming) u.username = newUsername;
+          if (newPassword) u.password = newPassword;
+          u.authVersion = (u.authVersion || 0) + 1;
+          if (!saveUsers(users)) return;
+          refreshFromStorage();
+          DB.bookings.forEach(b => { if (b.ownerUsername === oldName) b.ownerUsername = u.username; });
+          saveData();
+          createAuthSession(u, null);
+        }
+        addLog(currentUser, ROLES[currentRole].label, newUsername, 'Own account updated',
+          [renaming ? 'username ' + me.username + ' → ' + newUsername : '', newPassword ? 'password changed' : ''].filter(Boolean).join(', '));
+        __bookingDirty = false;
+        alert('Your account was updated.' + (renaming ? '\n\nFrom now on, log in with the username: ' + newUsername : '') +
+          (newPassword ? '\n\nUse your new password next time you log in. Your other devices are signed out.' : ''));
+        location.reload();
+      } finally {
+        if (document.getElementById('acc-save')) { btn.disabled = false; btn.textContent = 'Save changes'; }
+      }
+    }
+
     function quickSwitchRole() { alert('Department is selected only at sign-in.'); }
 
     function setRoleTabs(preserveTab) {
@@ -1943,12 +2036,14 @@
           <div class="sec-body">
             <div class="form-grid-3" style="margin-bottom:14px;">
               <div class="form-group">
-                <label>${f.service === "other" ? `Service Price (₹) <span id="bf-sell-req">${f.priceUnconfirmed ? "" : "*"}</span>` : "Total Price to Client (₹) *"}</label>
+                <div id="bf-sell-wrap" ${f.service === "other" && f.priceUnconfirmed ? 'style="display:none;"' : ''}>
+                <label>${f.service === "other" ? "Service Price (₹) *" : "Total Price to Client (₹) *"}</label>
                 <input type="number" id="bf-sell" class="form-control" value="${(() => { const v = f.service === "other" && f.otherBase != null ? +f.otherBase : sellAmt; return v ? v : ''; })()}" min="0" step="0.01" placeholder="Enter"${f.service === "other" ? ' oninput="updateOtherTotals()"' : ''}>
+                </div>
                 ${f.service === "other" ? `
                 <label style="display:flex; align-items:center; gap:7px; margin-top:8px; font-weight:600; font-size:12.5px; color:#92400E; cursor:pointer;">
-                  <input type="checkbox" id="bf-price-unconfirmed" class="bf-extra" ${f.priceUnconfirmed ? "checked" : ""} onchange="document.getElementById('bf-sell-req').textContent=this.checked?'':'*'">
-                  Price not confirmed (can submit without a price)
+                  <input type="checkbox" id="bf-price-unconfirmed" class="bf-extra" ${f.priceUnconfirmed ? "checked" : ""} onchange="document.getElementById('bf-sell-wrap').style.display=this.checked?'none':'';updateOtherTotals()">
+                  Price not confirmed (hides the price; can submit without it)
                 </label>` : ""}
               </div>
               <div class="form-group">
@@ -2101,7 +2196,8 @@
       const box = document.getElementById("bf-extras-box");
       if (!box) return;
       const on = document.getElementById("bf-extras-on").checked;
-      const base = Math.max(0, +document.getElementById("bf-sell").value || 0);
+      const unconfirmed = document.getElementById("bf-price-unconfirmed")?.checked;
+      const base = unconfirmed ? 0 : Math.max(0, +document.getElementById("bf-sell").value || 0);
       const extras = on ? otherExtrasTotal(readExtraChargeRows()) : 0;
       const total = base + extras;
       const bal = Math.max(0, total - (+box.dataset.received || 0));
@@ -2845,9 +2941,9 @@
             f.extrasOn = document.getElementById("bf-extras-on").checked;
             f.extraCharges = readExtraChargeRows();
           }
-          f.sell = f.otherBase + (f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
         }
         if (has("bf-price-unconfirmed")) f.priceUnconfirmed = document.getElementById("bf-price-unconfirmed").checked;
+        if (has("bf-sell")) f.sell = (f.priceUnconfirmed ? 0 : f.otherBase) + (f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
         if (has("bf-ourprice")) {
           f.ourPrice = Math.max(0, +val("bf-ourprice") || 0);
           f.cost = f.ourPrice;

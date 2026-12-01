@@ -3,9 +3,12 @@
  *   -> { token, expiresAt, user }   (user never includes a password)
  * POST { action: "register", name, username, role, password }
  *   -> { ok: true }                 (account waits for admin approval)
+ * POST { action: "updateAccount", currentPassword, newUsername?, newPassword? }
+ *   (needs the login token) -> { token, expiresAt, user }
+ *   Lets any signed-in person change their own username and/or password.
  */
 import {
-  KEY_USERS, USERNAME_RE, storeConfig, setJSON, touchUpdated, loadServerUsers, findUser, canLogIn,
+  KEY_USERS, KEY_DB, USERNAME_RE, getJSON, authenticate, storeConfig, setJSON, touchUpdated, loadServerUsers, findUser, canLogIn,
   hashPassword, verifyPassword, issueToken, publicUser, tooManyFailures, recordFailure, clearFailures,
   readBody, noStore
 } from "./_lib.js";
@@ -71,6 +74,48 @@ export default async function handler(req, res) {
       await setJSON(KEY_USERS, users);
       await touchUpdated();
       return res.status(200).json({ ok: true });
+    }
+
+    if (body.action === "updateAccount") {
+      const users = await loadServerUsers();
+      const me = authenticate(req, users);
+      if (!me) return res.status(401).json({ error: "Please log in again." });
+      if (await tooManyFailures(me.username)) {
+        return res.status(429).json({ error: "Too many failed attempts. Try again in 15 minutes." });
+      }
+      if (!verifyPassword(String(body.currentPassword || ""), me.passwordHash)) {
+        await recordFailure(me.username);
+        return res.status(401).json({ error: "Your current password is incorrect." });
+      }
+      const newUsername = String(body.newUsername || "").trim().toLowerCase();
+      const newPassword = String(body.newPassword || "");
+      const renaming = newUsername && newUsername !== me.username.toLowerCase();
+      if (!renaming && !newPassword) return res.status(400).json({ error: "Enter a new username or a new password." });
+      if (renaming) {
+        if (me.username.toLowerCase() === "shahinsha") {
+          return res.status(400).json({ error: "The owner account username (shahinsha) cannot be changed. You can still change its password." });
+        }
+        if (!USERNAME_RE.test(newUsername)) return res.status(400).json({ error: "Username: 2-50 letters, numbers, dot, dash or underscore." });
+        if (findUser(users, newUsername)) return res.status(409).json({ error: "That username is already taken. Choose another one." });
+      }
+      if (newPassword && newPassword.length < 8) return res.status(400).json({ error: "Use at least 8 characters for the new password." });
+      const oldName = me.username;
+      const updated = { ...me, authVersion: (me.authVersion || 0) + 1 };
+      if (renaming) updated.username = newUsername;
+      if (newPassword) updated.passwordHash = hashPassword(newPassword);
+      await setJSON(KEY_USERS, users.map(u => (u === me ? updated : u)));
+      if (renaming) {
+        // Keep their bookings linked to them under the new username.
+        const db = await getJSON(KEY_DB);
+        if (db && Array.isArray(db.bookings)) {
+          let changed = false;
+          db.bookings.forEach(b => { if (b && b.ownerUsername === oldName) { b.ownerUsername = newUsername; changed = true; } });
+          if (changed) await setJSON(KEY_DB, db);
+        }
+      }
+      await clearFailures(oldName);
+      await touchUpdated();
+      return res.status(200).json({ ...issueToken(updated), user: publicUser(updated) });
     }
 
     return res.status(400).json({ error: "Unknown action." });
