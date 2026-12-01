@@ -124,3 +124,67 @@ function cloudInit() {
   if (!CLOUD_TIMER) CLOUD_TIMER = setInterval(cloudPull, 5000);
   window.addEventListener("focus", cloudPull);
 }
+
+/* ---------- Automatic app updates ----------
+ * After a new version is deployed, open pages on every device reload
+ * themselves within about a minute. Only the app code changes: bookings,
+ * staff and approvals live in the cloud database and the login stays in this
+ * tab, so nothing is lost. If someone has unsaved work open, the page waits
+ * and shows an "Update ready" bar instead of reloading.
+ */
+let APP_VERSION = null;
+let APP_UPDATE_TIMER = null;
+
+function appHasUnsavedWork() {
+  if (typeof __bookingDirty !== "undefined" && __bookingDirty) return true;
+  if (typeof currentUsername !== "undefined" && currentUsername && typeof isFormView === "function" && isFormView()) return true;
+  // Sign-in page: don't wipe what someone is typing.
+  if (document.getElementById("signin-form")) {
+    return Array.prototype.some.call(document.querySelectorAll("#signin-form input"), i => i.value);
+  }
+  return false;
+}
+
+function showUpdateBar() {
+  if (document.getElementById("app-update-bar")) return;
+  const bar = document.createElement("div");
+  bar.id = "app-update-bar";
+  bar.setAttribute("role", "status");
+  bar.style.cssText = "position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:99999;" +
+    "background:#1f2937;color:#fff;padding:10px 14px;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.25);" +
+    "font:14px system-ui,sans-serif;display:flex;gap:12px;align-items:center;max-width:calc(100% - 32px)";
+  bar.innerHTML = '<span>A new version of the portal is ready. Save your work, then update.</span>';
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = "Update now";
+  btn.style.cssText = "background:#fff;color:#1f2937;border:0;border-radius:6px;padding:6px 10px;font-weight:600;cursor:pointer";
+  btn.onclick = () => {
+    if (appHasUnsavedWork() && !confirm("You have unsaved changes. Update anyway and lose them?")) return;
+    location.reload();
+  };
+  bar.appendChild(btn);
+  document.body.appendChild(bar);
+}
+
+async function checkAppVersion() {
+  if (!cloudEnabled()) return;
+  try {
+    const res = await fetch("/api/version", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const v = data && data.version;
+    if (!v) return;
+    if (APP_VERSION === null) { APP_VERSION = v; return; }
+    if (v === APP_VERSION) return;
+    if (appHasUnsavedWork()) showUpdateBar();
+    else location.reload();
+  } catch (_) {}
+}
+
+function appUpdatesInit() {
+  if (!cloudEnabled() || APP_UPDATE_TIMER) return;
+  checkAppVersion();
+  APP_UPDATE_TIMER = setInterval(checkAppVersion, 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkAppVersion(); });
+}
+appUpdatesInit();

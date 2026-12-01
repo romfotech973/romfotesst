@@ -1,2 +1,9 @@
 .vercel
 .env*
+
+# Local-only: not part of the website
+deploy/
+tests/
+tools/
+.claude/
+__pycache__/
