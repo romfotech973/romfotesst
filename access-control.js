@@ -153,10 +153,21 @@ function renderAccessRulesPage(container) {
     <div class="tbl-wrapper"><table><thead><tr><th>Permission</th>${roles.map(r=>`<th>${htmlEscape(ROLES[r].label)}</th>`).join('')}<th>Admin</th></tr></thead><tbody>
     ${Object.entries(PERMISSIONS).map(([key,label])=>`<tr><td>${label}</td>${roles.map(r=>`<td><input type="checkbox" aria-label="${htmlEscape(ROLES[r].label+' '+label)}" id="perm-${r}-${key}" ${DB.permissions[r][key]?'checked':''}></td>`).join('')}<td>Full access</td></tr>`).join('')}</tbody></table></div>
     <div class="actionbar" style="margin-top:24px"><div class="actionbar-title">Staff Accounts</div><button class="btn btn-primary" onclick="editStaffUser(-1)">Add User</button></div>
-    <div class="tbl-wrapper"><table><thead><tr><th>Username</th><th>Name</th><th>Department</th><th>Status</th><th>Access</th><th></th></tr></thead><tbody>
-    ${users.map((u,i)=>`<tr><td>${htmlEscape(u.username)}</td><td>${htmlEscape(u.name)}</td><td>${htmlEscape(ROLES[u.role]?.label || u.role)}</td><td>${u.active===false?'Disabled':'Active'}</td><td>${u.role==='admin'?'Full access':Object.keys(u.permissions||{}).length+' overrides'}</td><td><button class="btn btn-outline" onclick="editStaffUser(${i})">Edit</button></td></tr>`).join('')}</tbody></table></div>
+    <div class="tbl-wrapper"><table><thead><tr><th>Username</th><th>Name</th><th>Department</th><th>Status</th><th>Access</th><th class="num">Bookings</th><th>Actions</th></tr></thead><tbody>
+    ${users.map((u,i)=>{
+      const me = u.username===currentUsername, n = staffBookings(u).length, un = htmlEscape(u.username).replace(/'/g,'&#39;');
+      return `<tr><td>${htmlEscape(u.username)}${me?' <small class="badge badge-muted">you</small>':''}</td><td>${htmlEscape(u.name)}</td><td>${htmlEscape(ROLES[u.role]?.label || u.role)}</td>
+      <td>${u.active===false?'<span class="badge badge-warning">Disabled</span>':(u.approvalStatus==='pending'?'<span class="badge badge-warning">Pending</span>':'<span class="badge badge-success">Active</span>')}</td>
+      <td>${u.role==='admin'?'Full access':Object.keys(u.permissions||{}).length+' overrides'}</td><td class="num">${n}</td>
+      <td><div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button class="btn btn-outline btn-sm" onclick="editStaffUser(${i})">Edit</button>
+        ${me?'':`<button class="btn btn-outline btn-sm" onclick="toggleStaffActive('${un}')">${u.active===false?'Enable':'Disable'}</button>
+        <button class="btn btn-outline btn-sm" onclick="signOutStaff('${un}')" title="Sign this person out on every device">Sign out</button>
+        <button class="btn btn-outline btn-sm" style="color:#DC2626; border-color:#FCA5A5;" onclick="clearStaffData('${un}')" title="Delete all bookings this person created">Clear data</button>
+        <button class="btn btn-outline btn-sm" style="color:#DC2626; border-color:#FCA5A5;" onclick="deleteStaffAccount('${un}')">Delete account</button>`}
+      </div></td></tr>`;}).join('')}</tbody></table></div>
     <div id="staff-editor" style="margin-top:20px"></div>
-    <div style="margin-top:30px"><button class="btn btn-outline" onclick="resetAllData()">Reset All Data (Keep Shahinsha)</button></div>`;
+    <div style="margin-top:30px"><button class="btn btn-outline" style="color:#DC2626; border-color:#FCA5A5;" onclick="resetAllData()">⚠️ Reset All Data (Keep Shahinsha)</button></div>`;
 }
 function saveAccessRules() {
   if (!requireAdmin()) return;
@@ -223,4 +234,95 @@ function saveStaffUser(event) {
   if (username===currentUsername) currentUser=name;
   addLog(currentUser,'Super Admin',username,existing?'Staff account updated':'Staff account created',ROLES[role].label+(active?' · Active':' · Disabled'));
   saveData(); renderMain(); showToast('Staff account saved');
+}
+
+
+/* ===== ADMIN CONTROLS FOR EACH STAFF ACCOUNT =====
+   Every action shows a warning window first and is written to Audit History. */
+function staffBookings(u) {
+  const name = String(u.username).toLowerCase();
+  return DB.bookings.filter(b => b.ownerUsername ? b.ownerUsername.toLowerCase() === name : (b.owner && b.owner === u.name));
+}
+function findStaff(username) { return loadUsers().find(u => u.username === username); }
+function otherActiveAdmins(users, username) { return users.some(u => u.username !== username && u.role === 'admin' && u.active !== false); }
+function applyStaffChange(username, change, logWhat, logDetail) {
+  const users = loadUsers();
+  const next = change(users);
+  if (!next) return false;
+  if (!next.some(u => u.role === 'admin' && u.active !== false)) { alert('At least one active administrator is required.'); return false; }
+  if (!saveUsers(next)) return false;
+  refreshFromStorage();
+  addLog(currentUser, 'Super Admin', username, logWhat, logDetail || '');
+  saveData(); renderMain();
+  return true;
+}
+async function toggleStaffActive(username) {
+  if (!requireAdmin() || username === currentUsername) return;
+  const u = findStaff(username); if (!u) return;
+  const disabling = u.active !== false;
+  if (disabling && u.role === 'admin' && !otherActiveAdmins(loadUsers(), username)) { alert('At least one active administrator is required.'); return; }
+  const ok = await dangerConfirm({
+    title: (disabling ? 'Disable ' : 'Enable ') + u.name + '?',
+    html: disabling
+      ? `<b>${htmlEscape(u.name)}</b> (${htmlEscape(u.username)}) will be signed out on every device and cannot log in until you enable the account again. Their bookings are kept.`
+      : `<b>${htmlEscape(u.name)}</b> (${htmlEscape(u.username)}) will be able to log in again.`,
+    confirmLabel: disabling ? 'Disable account' : 'Enable account'
+  });
+  if (!ok) return;
+  if (applyStaffChange(username, users => users.map(x => x.username === username ? { ...x, active: !disabling, authVersion: (x.authVersion || 0) + 1 } : x),
+      disabling ? 'Staff account disabled' : 'Staff account enabled', u.name)) showToast(disabling ? 'Account disabled' : 'Account enabled');
+}
+async function signOutStaff(username) {
+  if (!requireAdmin() || username === currentUsername) return;
+  const u = findStaff(username); if (!u) return;
+  const ok = await dangerConfirm({
+    title: 'Sign out ' + u.name + '?',
+    html: `<b>${htmlEscape(u.name)}</b> will be signed out on every device within a few seconds. Any booking they have open and not saved will be lost. They can log in again with their password.`,
+    confirmLabel: 'Sign out everywhere'
+  });
+  if (!ok) return;
+  if (applyStaffChange(username, users => users.map(x => x.username === username ? { ...x, authVersion: (x.authVersion || 0) + 1 } : x),
+      'Staff signed out by admin', u.name)) showToast(u.name + ' signed out');
+}
+async function clearStaffData(username) {
+  if (!requireAdmin() || username === currentUsername) return;
+  const u = findStaff(username); if (!u) return;
+  refreshFromStorage();
+  const list = staffBookings(u);
+  const paid = list.reduce((a, b) => a + (b.receipts || []).reduce((x, r) => x + receiptAmt(r), 0), 0);
+  const logins = (DB.loginLog || []).filter(l => l.user === u.name).length;
+  if (!list.length && !logins) { alert(u.name + ' has no bookings or login history to clear.'); return; }
+  const ok = await dangerConfirm({
+    title: 'Clear all data of ' + u.name + '?',
+    html: `This permanently deletes data created by <b>${htmlEscape(u.name)}</b> (${htmlEscape(u.username)}):<ul style="margin:8px 0 0 18px;">
+      <li><b>${list.length}</b> bookings${list.length ? ' (' + list.slice(0, 5).map(b => htmlEscape(b.id)).join(', ') + (list.length > 5 ? ', …' : '') + ')' : ''}</li>
+      <li><b>${formatINR(paid)}</b> of client payments recorded on those bookings</li>
+      <li><b>${logins}</b> login history entries</li></ul>
+      <p style="margin-top:8px;">The staff account itself is kept.</p>`,
+    confirmLabel: 'Delete their data',
+    typeToConfirm: u.username
+  });
+  if (!ok) return;
+  refreshFromStorage();
+  const ids = new Set(staffBookings(u).map(b => b.id));
+  DB.bookings = DB.bookings.filter(b => !ids.has(b.id));
+  DB.loginLog = (DB.loginLog || []).filter(l => l.user !== u.name);
+  addLog(currentUser, 'Super Admin', username, 'Staff data cleared', ids.size + ' bookings deleted (' + formatINR(paid) + ' payments)');
+  if (saveData()) { renderMain(); showToast(u.name + ': ' + ids.size + ' bookings cleared'); }
+}
+async function deleteStaffAccount(username) {
+  if (!requireAdmin() || username === currentUsername) return;
+  const u = findStaff(username); if (!u) return;
+  if (u.role === 'admin' && !otherActiveAdmins(loadUsers(), username)) { alert('At least one active administrator is required.'); return; }
+  const n = staffBookings(u).length;
+  const ok = await dangerConfirm({
+    title: 'Delete account of ' + u.name + '?',
+    html: `The login <b>${htmlEscape(u.username)}</b> is removed and <b>${htmlEscape(u.name)}</b> is signed out on every device.
+      <p style="margin-top:8px;">Their <b>${n}</b> bookings are <b>kept</b>. To remove those as well, use <b>Clear data</b> first.</p>`,
+    confirmLabel: 'Delete account',
+    typeToConfirm: u.username
+  });
+  if (!ok) return;
+  if (applyStaffChange(username, users => users.filter(x => x.username !== username), 'Staff account deleted', u.name + ' · ' + (ROLES[u.role]?.label || u.role)))
+    showToast('Account ' + username + ' deleted');
 }

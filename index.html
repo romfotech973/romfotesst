@@ -1243,12 +1243,63 @@
       catch(e) { alert('Could not save. Browser storage is full or unavailable. Keep this page open and retry.'); return false; }
     }
 
+    /* WARNING WINDOW for destructive actions (clear / delete / reset).
+       Resolves true only when the admin confirms. With typeToConfirm, the red
+       button stays locked until that exact word is typed. */
+    function dangerConfirm(opts) {
+      return new Promise(resolve => {
+        const o = Object.assign({ title: 'Are you sure?', html: '', confirmLabel: 'Yes, continue', typeToConfirm: '' }, opts || {});
+        const wrap = document.createElement('div');
+        wrap.id = 'danger-confirm';
+        wrap.setAttribute('role', 'alertdialog');
+        wrap.setAttribute('aria-modal', 'true');
+        wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:400; display:flex; align-items:center; justify-content:center; padding:16px;';
+        wrap.innerHTML = `
+          <div style="background:#fff; border-radius:14px; max-width:480px; width:100%; padding:24px; box-shadow:0 20px 60px rgba(0,0,0,0.35); border-top:6px solid #DC2626; max-height:90dvh; overflow:auto;">
+            <div style="display:flex; align-items:center; gap:12px; margin-bottom:12px;">
+              <div style="width:44px; height:44px; border-radius:10px; background:#FEE2E2; color:#DC2626; display:flex; align-items:center; justify-content:center; font-size:22px; flex-shrink:0;">⚠️</div>
+              <b style="font-size:17px; color:#991B1B;">${htmlEscape(o.title)}</b>
+            </div>
+            <div style="font-size:13.5px; color:#334155; line-height:1.55;">${o.html}</div>
+            <div style="margin-top:12px; padding:10px 12px; background:#FEF2F2; border:1px solid #FECACA; border-radius:8px; color:#991B1B; font-size:13px; font-weight:600;">This cannot be undone. It changes the data on every device.</div>
+            ${o.typeToConfirm ? `<label style="display:block; margin-top:14px; font-size:13px; color:#334155;">To confirm, type <b class="mono">${htmlEscape(o.typeToConfirm)}</b> below:
+              <input id="danger-confirm-input" class="form-control" autocomplete="off" style="margin-top:6px;"></label>` : ''}
+            <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:20px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline" id="danger-confirm-cancel" style="padding:10px 18px; font-weight:600;">Cancel</button>
+              <button type="button" class="btn" id="danger-confirm-ok" style="padding:10px 18px; font-weight:700; background:#DC2626; color:#fff; border-color:#DC2626;">${htmlEscape(o.confirmLabel)}</button>
+            </div>
+          </div>`;
+        document.body.appendChild(wrap);
+        const ok = wrap.querySelector('#danger-confirm-ok'), cancel = wrap.querySelector('#danger-confirm-cancel'), input = wrap.querySelector('#danger-confirm-input');
+        const sync = () => { const locked = !!input && input.value.trim() !== o.typeToConfirm; ok.disabled = locked; ok.style.opacity = locked ? '0.45' : '1'; };
+        const done = v => { document.removeEventListener('keydown', onKey, true); wrap.remove(); resolve(v); };
+        const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); done(false); } };
+        document.addEventListener('keydown', onKey, true);
+        if (input) { input.addEventListener('input', sync); setTimeout(() => input.focus(), 0); } else setTimeout(() => cancel.focus(), 0);
+        sync();
+        cancel.onclick = () => done(false);
+        ok.onclick = () => { if (!ok.disabled) done(true); };
+        wrap.addEventListener('click', e => { if (e.target === wrap) done(false); });
+      });
+    }
+
     // Wipe all bookings, suppliers and logs so the app starts empty for testing.
-    function resetAllData() {
+    async function resetAllData() {
       if (!requireAdmin()) return;
       const admin=loadUsers().find(u=>u.username.toLowerCase()==='shahinsha' && u.role==='admin');
       if(!admin) {alert('Shahinsha administrator account not found. Reset cancelled.');return;}
-      if(!confirm('Delete ALL bookings, payments, suppliers, logs, permissions, registration requests and other user accounts? Only Shahinsha and the current admin password will remain. This cannot be undone.')) return;
+      const staffCount = loadUsers().filter(u=>u!==admin).length;
+      const ok = await dangerConfirm({
+        title: 'Reset ALL data?',
+        html: `This permanently deletes <b>everything</b> in the portal:<ul style="margin:8px 0 0 18px;">
+          <li><b>${DB.bookings.length}</b> bookings with all client payments</li>
+          <li>Suppliers, permissions, audit history and login history</li>
+          <li><b>${staffCount}</b> staff accounts and all registration requests</li></ul>
+          <p style="margin-top:8px;">Only the <b>Shahinsha</b> admin account and its current password will remain. Everyone else is signed out.</p>`,
+        confirmLabel: 'Delete everything',
+        typeToConfirm: 'RESET'
+      });
+      if (!ok) return;
       const keys=[DB_KEY,USERS_KEY,LOGIN_REQUESTS_KEY];
       const previous=keys.map(key=>localStorage.getItem(key));
       try {
@@ -1605,14 +1656,20 @@
       return !f.submitted && f.ownerUsername === currentUsername && can('create');
     }
 
-    function deleteBooking(id) {
+    async function deleteBooking(id) {
       refreshFromStorage();
       const f = DB.bookings.find(b => b.id === id);
       if (!canDeleteBooking(f)) { alert('You can delete only your own draft bookings. Ask an administrator to delete submitted bookings.'); return; }
       const rec = (f.receipts || []).reduce((a, r) => a + receiptAmt(r), 0);
       const who = f.client ? ' (' + f.client + ')' : '';
-      const warn = rec > 0 ? '\n\nThis booking has ' + formatINR(rec) + ' of client payments recorded. They will be deleted too.' : '';
-      if (!confirm('Delete booking ' + f.id + who + '?' + warn + '\n\nThis cannot be undone.')) return;
+      const ok = await dangerConfirm({
+        title: 'Delete booking ' + f.id + '?',
+        html: 'Booking <b>' + htmlEscape(f.id + who) + '</b> will be removed from all lists and reports.' +
+          (rec > 0 ? '<br><br><b>' + formatINR(rec) + '</b> of client payments recorded on it will be deleted too.' : ''),
+        confirmLabel: 'Delete booking'
+      });
+      if (!ok) return;
+      refreshFromStorage();
       DB.bookings = DB.bookings.filter(b => b.id !== id);
       addLog(currentUser, ROLES[currentRole].label, id, "Booking deleted", [(f.service || '').toUpperCase(), f.client, formatINR(+f.sell || 0)].filter(Boolean).join(' · '));
       if (!saveData()) return;
@@ -3539,9 +3596,15 @@
     }
 
 
-    function clearChangeLog() {
+    async function clearChangeLog() {
       if (!requireAdmin()) return;
-      if (!confirm('Clear all audit/change log history? This cannot be undone.')) return;
+      const ok = await dangerConfirm({
+        title: 'Clear audit history?',
+        html: `This deletes all <b>${(DB.changeLog || []).length}</b> entries in the Audit History (who created, changed, paid or deleted what). A single note that you cleared it will be kept.`,
+        confirmLabel: 'Clear history',
+        typeToConfirm: 'CLEAR'
+      });
+      if (!ok) return;
       DB.changeLog = [];
       addLog(currentUser, ROLES[currentRole].label, "System", "Audit log cleared", "Previous history removed by " + currentUser);
       saveData();
