@@ -145,6 +145,11 @@
     .form-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
     .form-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
     .form-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+    /* Read-only, auto-calculated values: styled so they don't look like input boxes */
+    .calc-box { display:flex; flex-direction:column; justify-content:center; min-height:42px; padding:8px 12px; border-radius:8px;
+      background:#EEF2F7; border:1px dashed #CBD5E1; cursor:default; user-select:text; }
+    .calc-box b { font-size:17px; line-height:1.2; }
+    .calc-box small { font-size:11.5px; color:#64748B; margin-top:2px; }
     .form-grid-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; }
     @media (max-width: 768px) {
       .form-grid-2, .form-grid-3, .form-grid-4, .form-grid-5 { grid-template-columns: 1fr; }
@@ -1213,6 +1218,15 @@
       loginLog: []
     };
 
+    // A brand-new booking that has not been saved yet (kept in memory only).
+    let PENDING_NEW_BOOKING = null;
+    function discardPendingNewBooking() {
+      if (!PENDING_NEW_BOOKING) return;
+      const p = PENDING_NEW_BOOKING;
+      PENDING_NEW_BOOKING = null;
+      DB.bookings = DB.bookings.filter(b => b !== p);
+    }
+
     let DB = loadData();
 
     function loadData() {
@@ -1221,7 +1235,8 @@
     }
 
     function saveData() {
-      try { localStorage.setItem(DB_KEY, JSON.stringify(DB)); cloudPush(["db"]); return true; }
+      const data = PENDING_NEW_BOOKING ? Object.assign({}, DB, { bookings: DB.bookings.filter(b => b !== PENDING_NEW_BOOKING) }) : DB;
+      try { localStorage.setItem(DB_KEY, JSON.stringify(data)); cloudPush(["db"]); return true; }
       catch(e) { alert('Could not save. Browser storage is full or unavailable. Keep this page open and retry.'); return false; }
     }
 
@@ -1250,7 +1265,18 @@
     /* ============ USER ACCOUNTS (stored in localStorage) ============ */
     // Reload the shared database from storage so this session sees changes
     // made by other roles / other tabs (money transactions, approvals, etc.).
-    function refreshFromStorage() { DB = loadData(); }
+    function refreshFromStorage() {
+      DB = loadData();
+      if (PENDING_NEW_BOOKING) {
+        // Another device may have used this booking number meanwhile: take the next one.
+        if (DB.bookings.some(b => b.id === PENDING_NEW_BOOKING.id)) {
+          const oldId = PENDING_NEW_BOOKING.id;
+          PENDING_NEW_BOOKING.id = nextBookingId();
+          if (currentEditingFileId === oldId) currentEditingFileId = PENDING_NEW_BOOKING.id;
+        }
+        DB.bookings.unshift(PENDING_NEW_BOOKING);
+      }
+    }
 
     // Re-render whatever the current role/tab is showing after a data change.
     function rerenderCurrentView() {
@@ -1391,6 +1417,8 @@
        ======================================================== */
     function renderMain() {
       if (!signedInUser()) return;
+      // Leaving an unsaved new booking (Back, tab switch, discard): drop it completely.
+      if (PENDING_NEW_BOOKING && currentEditingFileId !== PENDING_NEW_BOOKING.id) discardPendingNewBooking();
       if (!currentEditingFileId && !allowedTabs().some(t=>t.id===activeTab)) {
         document.getElementById('main-content-view').textContent='No access has been assigned to this page. Contact your administrator.'; return;
       }
@@ -1558,12 +1586,35 @@
               ${can("seeCost") ? formatINR(f.cost) : "Restricted"}<br><small style="color:var(--conf);">${can("seeMarkup") ? formatINR(mk) + " mk" : ""}</small>
             </td>` : ''}
             <td>${stBadge}</td>
-            <td>
+            <td style="white-space:nowrap;">
               <button class="btn btn-outline btn-sm" onclick="event.stopPropagation(); openBookingFile('${htmlEscape(f.id)}')">Open File ➔</button>
+              ${canDeleteBooking(f) ? `<button class="btn btn-outline btn-sm" title="Delete this booking" style="color:#DC2626; border-color:#FCA5A5; margin-left:6px;" onclick="event.stopPropagation(); deleteBooking('${htmlEscape(f.id)}')">🗑 Delete</button>` : ''}
             </td>
           </tr>
         `;
       }).join("");
+    }
+
+    // Admins can delete any booking; staff can delete their own drafts (not yet submitted).
+    function canDeleteBooking(f) {
+      if (!f || !canViewBooking(f)) return false;
+      if (isAdmin()) return true;
+      return !f.submitted && f.ownerUsername === currentUsername && can('create');
+    }
+
+    function deleteBooking(id) {
+      refreshFromStorage();
+      const f = DB.bookings.find(b => b.id === id);
+      if (!canDeleteBooking(f)) { alert('You can delete only your own draft bookings. Ask an administrator to delete submitted bookings.'); return; }
+      const rec = (f.receipts || []).reduce((a, r) => a + receiptAmt(r), 0);
+      const who = f.client ? ' (' + f.client + ')' : '';
+      const warn = rec > 0 ? '\n\nThis booking has ' + formatINR(rec) + ' of client payments recorded. They will be deleted too.' : '';
+      if (!confirm('Delete booking ' + f.id + who + '?' + warn + '\n\nThis cannot be undone.')) return;
+      DB.bookings = DB.bookings.filter(b => b.id !== id);
+      addLog(currentUser, ROLES[currentRole].label, id, "Booking deleted", [(f.service || '').toUpperCase(), f.client, formatINR(+f.sell || 0)].filter(Boolean).join(' · '));
+      if (!saveData()) return;
+      renderMain();
+      showToast('Booking ' + id + ' deleted');
     }
 
     function filterBookingsTable(query) {
@@ -1620,12 +1671,17 @@
       `;
     }
 
-    function createNewBookingRecord(svc) {
-      if (!requirePermission('create') || !requirePermission('bookings')) return;
-      refreshFromStorage();
+    function nextBookingId() {
       const year = new Date().getFullYear();
       const nextNum = String(Math.max(0, ...DB.bookings.map(b => Number(String(b.id).match(new RegExp('^RH-' + year + '-(\\d+)$'))?.[1]) || 0)) + 1).padStart(4, '0');
-      const id = `RH-${year}-${nextNum}`;
+      return `RH-${year}-${nextNum}`;
+    }
+
+    function createNewBookingRecord(svc) {
+      if (!requirePermission('create') || !requirePermission('bookings')) return;
+      discardPendingNewBooking();
+      refreshFromStorage();
+      const id = nextBookingId();
 
       const newRec = {
         id,
@@ -1687,9 +1743,9 @@
         newRec.ourPrice = 0;
       }
 
+      // Not stored yet: it is only saved (and shown in lists/history) after "Save".
+      PENDING_NEW_BOOKING = newRec;
       DB.bookings.unshift(newRec);
-      addLog(currentUser, ROLES[currentRole].label, id, "Draft created", svc.toUpperCase());
-      saveData();
       openBookingFile(id);
     }
 
@@ -1827,8 +1883,8 @@
           <div class="sec-body">
             <div class="${f.service === "other" ? "form-grid-4" : "form-grid-3"}" style="margin-bottom:14px;">
               <div class="form-group">
-                <label>Total Price to Client (₹) *</label>
-                <input type="number" id="bf-sell" class="form-control" value="${sellAmt ? sellAmt : ''}" min="0" step="0.01" placeholder="Enter">
+                <label>${f.service === "other" ? "Service Price (₹) *" : "Total Price to Client (₹) *"}</label>
+                <input type="number" id="bf-sell" class="form-control" value="${(() => { const v = f.service === "other" && f.otherBase != null ? +f.otherBase : sellAmt; return v ? v : ''; })()}" min="0" step="0.01" placeholder="Enter"${f.service === "other" ? ' oninput="updateOtherTotals()"' : ''}>
               </div>
               ${f.service === "other" ? `
               <div class="form-group">
@@ -1837,13 +1893,20 @@
               </div>` : ""}
               <div class="form-group">
                 <label>Received (Recorded / Verified)</label>
-                <input type="text" class="form-control" value="${formatINR(recTotal)}" readonly style="background:#F8FAFC;">
+                <div class="calc-box" title="Calculated automatically from the payment entries below">
+                  <b style="color:var(--success);">${formatINR(recTotal)}</b>
+                  <small>Verified in bank: ${formatINR(recVerified)}</small>
+                </div>
               </div>
               <div class="form-group">
                 <label>Pending Client Balance</label>
-                <input type="text" class="form-control" value="${formatINR(bal)}" readonly style="background:#F8FAFC; color:${bal > 0 ? "var(--warning)" : "var(--success)"}; font-weight:700;">
+                <div class="calc-box" title="Calculated automatically: total price minus payments received">
+                  <b id="bf-pending-display" style="color:${bal > 0 ? "var(--warning)" : "var(--success)"};">${formatINR(bal)}</b>
+                  <small>🔒 Auto-calculated</small>
+                </div>
               </div>
             </div>
+            ${f.service === "other" ? renderOtherExtraCharges(f, recTotal) : ""}
 
             <!-- Client Payment Table -->
             <div class="tbl-wrapper" style="margin-bottom:14px;">
@@ -1930,6 +1993,79 @@
     }
 
     /* SERVICE SPECIFIC INPUT FORM ELEMENTS */
+    /* ===== OTHER SERVICE: ADDITIONAL CHARGES (print, delivery, etc.) =====
+       Only used by "Other Service" bookings. f.otherBase is the service price,
+       f.extraCharges the extra lines; f.sell (total to client) = base + extras,
+       so every list, balance and report includes the extra charges. */
+    let __extraRowSeq = 0;
+    function otherExtrasTotal(list) {
+      return (list || []).reduce((a, x) => a + (Math.max(0, +x.amount || 0)), 0);
+    }
+    function extraChargeRowHtml(x) {
+      const n = ++__extraRowSeq;
+      return `<div class="extra-row" style="display:grid; grid-template-columns:minmax(0,1fr) 160px auto; gap:10px; margin-bottom:8px;">
+        <input type="text" id="bf-extra-desc-${n}" class="form-control bf-extra bf-extra-desc" maxlength="200" placeholder="Details, e.g. Print charges, Delivery charges" value="${htmlEscape(x.desc || "")}">
+        <input type="number" id="bf-extra-amt-${n}" class="form-control bf-extra bf-extra-amt" min="0" step="0.01" placeholder="Amount (₹)" value="${(+x.amount || '') || ''}" oninput="updateOtherTotals()">
+        <button type="button" class="btn btn-outline btn-sm" title="Remove this charge" onclick="removeExtraChargeRow(this)">✕</button>
+      </div>`;
+    }
+    function renderOtherExtraCharges(f, recTotal) {
+      const list = Array.isArray(f.extraCharges) ? f.extraCharges : [];
+      const on = !!f.extrasOn;
+      const rows = (list.length ? list : [{ desc: "", amount: "" }]).map(extraChargeRowHtml).join("");
+      return `
+        <div id="bf-extras-box" data-received="${recTotal}" style="border:1px solid var(--border); border-radius:var(--radius-sm); padding:12px 14px; margin-bottom:14px; background:#FFFBEB;">
+          <label style="display:flex; align-items:center; gap:8px; font-weight:700; cursor:pointer; margin:0;">
+            <input type="checkbox" id="bf-extras-on" class="bf-extra" ${on ? "checked" : ""} onchange="toggleExtraCharges()">
+            Add additional charges / details (print, delivery, etc.)
+          </label>
+          <div id="bf-extras-rows-wrap" style="margin-top:12px; ${on ? "" : "display:none;"}">
+            <div id="bf-extras-rows">${rows}</div>
+            <button type="button" class="btn btn-outline btn-sm" onclick="addExtraChargeRow()">+ Add another charge</button>
+          </div>
+          <div style="margin-top:12px; display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; font-size:13.5px;">
+            <span>Additional charges: <b id="bf-extras-sum">${formatINR(on ? otherExtrasTotal(list) : 0)}</b></span>
+            <span>Total Price to Client: <b id="bf-other-total" style="color:var(--brand);">${formatINR(+f.sell || 0)}</b></span>
+          </div>
+        </div>`;
+    }
+    function readExtraChargeRows() {
+      return Array.from(document.querySelectorAll("#bf-extras-rows .extra-row")).map(row => ({
+        desc: String(row.querySelector(".bf-extra-desc").value || "").trim().slice(0, 200),
+        amount: Math.max(0, +row.querySelector(".bf-extra-amt").value || 0)
+      })).filter(x => x.desc || x.amount);
+    }
+    function updateOtherTotals() {
+      const box = document.getElementById("bf-extras-box");
+      if (!box) return;
+      const on = document.getElementById("bf-extras-on").checked;
+      const base = Math.max(0, +document.getElementById("bf-sell").value || 0);
+      const extras = on ? otherExtrasTotal(readExtraChargeRows()) : 0;
+      const total = base + extras;
+      const bal = Math.max(0, total - (+box.dataset.received || 0));
+      document.getElementById("bf-extras-sum").textContent = formatINR(extras);
+      document.getElementById("bf-other-total").textContent = formatINR(total);
+      const pend = document.getElementById("bf-pending-display");
+      if (pend) { pend.textContent = formatINR(bal); pend.style.color = bal > 0 ? "var(--warning)" : "var(--success)"; }
+    }
+    function toggleExtraCharges() {
+      const on = document.getElementById("bf-extras-on").checked;
+      document.getElementById("bf-extras-rows-wrap").style.display = on ? "" : "none";
+      updateOtherTotals();
+    }
+    function addExtraChargeRow() {
+      document.getElementById("bf-extras-rows").insertAdjacentHTML("beforeend", extraChargeRowHtml({}));
+      __bookingDirty = true;
+    }
+    function removeExtraChargeRow(btn) {
+      const rows = document.getElementById("bf-extras-rows");
+      const row = btn.closest(".extra-row");
+      if (rows.children.length > 1) row.remove();
+      else row.querySelectorAll("input").forEach(i => { i.value = ""; });
+      __bookingDirty = true;
+      updateOtherTotals();
+    }
+
     function renderServiceSpecificInputs(f) {
       if (f.service === "tour") {
         return `
@@ -2480,11 +2616,14 @@
 
     function commitBooking(fileId) {
       if (!requireBooking(fileId) || !canSaveBooking(DB.bookings.find(b=>b.id===fileId))) return {ok:false};
+      if (!checkDateYears()) return {ok:false};
+      const isNew = !!PENDING_NEW_BOOKING && PENDING_NEW_BOOKING.id === fileId;
       const latest = loadData().bookings.find(b=>b.id===fileId);
-      if (bookingSnapshot && JSON.stringify(latest)!==bookingSnapshot) {
+      if (!isNew && bookingSnapshot && JSON.stringify(latest)!==bookingSnapshot) {
         alert('This booking changed in another tab. Copy your unsaved details, then reopen the booking before saving.'); return {ok:false};
       }
       refreshFromStorage();
+      if (isNew) fileId = PENDING_NEW_BOOKING.id;
       const f = DB.bookings.find(b => b.id === fileId);
       if (!f) return { ok: false };
       const check = JSON.parse(JSON.stringify(f));
@@ -2492,6 +2631,7 @@
       const missing = validateBooking(check);
       if (f.submitted && missing.some(item => !validateBooking(f).includes(item))) { alert('Please correct: '+missing.join(', ')); return {ok:false}; }
       saveFormValuesToRecord(f);
+      if (isNew) { PENDING_NEW_BOOKING = null; currentEditingFileId = f.id; } // saved from now on
       const paid = commitPendingPayment(f);
       const wasSubmitted = !!f.submitted;
       let submitted = false;
@@ -2503,7 +2643,7 @@
       if (submitted) {
         addLog(currentUser, ROLES[currentRole].label, f.id, "Booking submitted", (f.service || '').toUpperCase() + " · " + L.detail, L.dmc);
       } else {
-        addLog(currentUser, ROLES[currentRole].label, f.id, "Booking details updated", L.detail, L.dmc);
+        addLog(currentUser, ROLES[currentRole].label, f.id, isNew ? "Draft saved" : "Booking details updated", L.detail, L.dmc);
       }
       if (!saveData()) return {ok:false};
       __bookingDirty = false;
@@ -2637,6 +2777,14 @@
         if (has("bf-what")) f.what = txt("bf-what") || "";
         if (has("bf-date")) f.date = val("bf-date") || "";
         if (has("bf-pax")) f.pax = Math.max(1, +val("bf-pax") || 1);
+        if (has("bf-sell")) {
+          f.otherBase = Math.max(0, +val("bf-sell") || 0);
+          if (has("bf-extras-on")) {
+            f.extrasOn = document.getElementById("bf-extras-on").checked;
+            f.extraCharges = readExtraChargeRows();
+          }
+          f.sell = f.otherBase + (f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
+        }
         if (has("bf-ourprice")) {
           f.ourPrice = Math.max(0, +val("bf-ourprice") || 0);
           f.cost = f.ourPrice;
@@ -2662,7 +2810,7 @@
       }
       const restore = keys => keys.forEach(k=>{ if (Object.prototype.hasOwnProperty.call(before,k)) f[k]=before[k]; else delete f[k]; });
       if (!canEditDetails(before)) restore(['client','mobile','address','dest','start','end','pax','from','to','depart','ret','airline','tripType','passengers','paxNames','hotel','city','checkin','checkout','rooms','country','visaType','appt','what','date']);
-      if (!canEditPrice(before)) restore(['sell']);
+      if (!canEditPrice(before)) restore(['sell','otherBase','extrasOn','extraCharges']);
       if (!can('costing')) restore(['salesKnows','dmcName','dmcNet','cost','costPending','ourPrice','supplier']);
       if (!can('ticketing')) restore(['ticketNo','pnr','fareType','ticketStatus','issueDate']);
       if (can('invoice')) {
@@ -3583,6 +3731,35 @@
       }
     });
 
+    // Dates: the year must be exactly 4 digits (stops typos like 12/08/20232).
+    function limitDateInputs(root) {
+      (root || document).querySelectorAll('input[type="date"]').forEach(el => {
+        if (!el.max) el.max = '9999-12-31';
+        if (!el.min) el.min = '1900-01-01';
+      });
+    }
+    new MutationObserver(() => limitDateInputs()).observe(document.documentElement, { childList: true, subtree: true });
+    limitDateInputs();
+    function badDateInput() {
+      return Array.from(document.querySelectorAll('#main-content-view input[type="date"]')).find(el =>
+        !el.disabled && ((el.value && !/^\d{4}-\d{2}-\d{2}$/.test(el.value)) || (el.validity && el.validity.badInput)));
+    }
+    function checkDateYears() {
+      const bad = badDateInput();
+      if (!bad) return true;
+      const label = bad.closest('.form-group')?.querySelector('label')?.textContent?.replace('*','').trim() || 'a date field';
+      alert('Please check the date in "' + label + '". The year must have exactly 4 digits (for example 12/08/2026).');
+      bad.focus();
+      return false;
+    }
+    document.addEventListener('change', e => {
+      const el = e.target;
+      if (el && el.type === 'date' && el.value && !/^\d{4}-\d{2}-\d{2}$/.test(el.value)) {
+        alert('The year must have exactly 4 digits (for example 12/08/2026).');
+        el.value = '';
+      }
+    }, true);
+
     // Track unsaved edits in the booking detail form (for Back-to-List warning popup).
     ['input', 'change'].forEach(function(evt) {
       document.addEventListener(evt, function(e) {
@@ -3594,7 +3771,8 @@
         const isBfField = id.indexOf('bf-') === 0;
         const isPaxName = t.classList && t.classList.contains('bf-pax-name');
         const isPayAmt = (id === 'new-pay-amt');
-        if (isBfField || isPaxName || isPayAmt) __bookingDirty = true;
+        const isExtra = t.classList && t.classList.contains('bf-extra');
+        if (isBfField || isPaxName || isPayAmt || isExtra) __bookingDirty = true;
       }, true);
     });
 

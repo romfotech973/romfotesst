@@ -7,3 +7,4 @@ tests/
 tools/
 .claude/
 __pycache__/
+preview-*.png

@@ -108,7 +108,7 @@ function applyBookingPermissions(f, container) {
     'bf-inv':can('invoice'), 'bf-vyapar':can('invoice'), 'bf-visastatus':can('visa'), 'bf-vfsdate':can('visa'), 'bf-docs':can('visa')
   };
   container.querySelectorAll('input,select,textarea').forEach(el => {
-    const permitted = el.id.startsWith('new-pay-') ? can('receipts') : (special[el.id] ?? canEditDetails(f));
+    const permitted = el.id.startsWith('new-pay-') ? can('receipts') : el.classList.contains('bf-extra') ? canEditPrice(f) : (special[el.id] ?? canEditDetails(f));
     if (!permitted) el.disabled = true;
   });
   const conceal = (ids, permitted) => {
@@ -121,7 +121,7 @@ function applyBookingPermissions(f, container) {
     const action = b.getAttribute('onclick');
     const checks = [['saveBookingChanges',canSaveBooking(f)],['saveFlightTicketing',can('ticketing')],['saveVisaDeskUpdates',can('visa')],
       ['saveBookingInvoice',can('invoice')],['addPassengerRow',canEditDetails(f)],['removePassengerRow',canEditDetails(f)],
-      ['triggerCustomerDocImport',canEditDetails(f)],['printBooking',can('export')]];
+      ['triggerCustomerDocImport',canEditDetails(f)],['ExtraChargeRow',canEditPrice(f)],['printBooking',can('export')]];
     if (checks.some(([name,allowed]) => action.includes(name) && !allowed)) b.hidden = true;
   });
 }
