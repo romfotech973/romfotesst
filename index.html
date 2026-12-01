@@ -145,6 +145,9 @@
     .form-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
     .form-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
     .form-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+    /* Number boxes: typing only (no up/down spinner arrows) */
+    input[type=number]::-webkit-outer-spin-button, input[type=number]::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
+    input[type=number] { -moz-appearance:textfield; appearance:textfield; }
     /* Read-only, auto-calculated values: styled so they don't look like input boxes */
     .calc-box { display:flex; flex-direction:column; justify-content:center; min-height:42px; padding:8px 12px; border-radius:8px;
       background:#EEF2F7; border:1px dashed #CBD5E1; cursor:default; user-select:text; }
@@ -1881,16 +1884,16 @@
             <span class="badge badge-brand">Recorded: ${formatINR(recTotal)} · Verified: ${formatINR(recVerified)}</span>
           </div>
           <div class="sec-body">
-            <div class="${f.service === "other" ? "form-grid-4" : "form-grid-3"}" style="margin-bottom:14px;">
+            <div class="form-grid-3" style="margin-bottom:14px;">
               <div class="form-group">
-                <label>${f.service === "other" ? "Service Price (₹) *" : "Total Price to Client (₹) *"}</label>
+                <label>${f.service === "other" ? `Service Price (₹) <span id="bf-sell-req">${f.priceUnconfirmed ? "" : "*"}</span>` : "Total Price to Client (₹) *"}</label>
                 <input type="number" id="bf-sell" class="form-control" value="${(() => { const v = f.service === "other" && f.otherBase != null ? +f.otherBase : sellAmt; return v ? v : ''; })()}" min="0" step="0.01" placeholder="Enter"${f.service === "other" ? ' oninput="updateOtherTotals()"' : ''}>
+                ${f.service === "other" ? `
+                <label style="display:flex; align-items:center; gap:7px; margin-top:8px; font-weight:600; font-size:12.5px; color:#92400E; cursor:pointer;">
+                  <input type="checkbox" id="bf-price-unconfirmed" class="bf-extra" ${f.priceUnconfirmed ? "checked" : ""} onchange="document.getElementById('bf-sell-req').textContent=this.checked?'':'*'">
+                  Price not confirmed (can submit without a price)
+                </label>` : ""}
               </div>
-              ${f.service === "other" ? `
-              <div class="form-group">
-                <label>Our Price (Internal Cost ₹)</label>
-                <input type="number" id="bf-ourprice" class="form-control" value="${(f.ourPrice != null && +f.ourPrice !== 0) ? f.ourPrice : ((f.cost != null && +f.cost !== 0) ? f.cost : '')}" min="0" step="0.01" placeholder="Enter">
-              </div>` : ""}
               <div class="form-group">
                 <label>Received (Recorded / Verified)</label>
                 <div class="calc-box" title="Calculated automatically from the payment entries below">
@@ -2003,10 +2006,11 @@
     }
     function extraChargeRowHtml(x) {
       const n = ++__extraRowSeq;
-      return `<div class="extra-row" style="display:grid; grid-template-columns:minmax(0,1fr) 160px auto; gap:10px; margin-bottom:8px;">
+      return `<div class="extra-row" style="display:grid; grid-template-columns:170px minmax(0,1fr) 160px auto; gap:10px; margin-bottom:8px;">
+        <input type="date" id="bf-extra-date-${n}" class="form-control bf-extra bf-extra-date" value="${htmlEscape(x.date || localDate())}" title="Date">
         <input type="text" id="bf-extra-desc-${n}" class="form-control bf-extra bf-extra-desc" maxlength="200" placeholder="Details, e.g. Print charges, Delivery charges" value="${htmlEscape(x.desc || "")}">
         <input type="number" id="bf-extra-amt-${n}" class="form-control bf-extra bf-extra-amt" min="0" step="0.01" placeholder="Amount (₹)" value="${(+x.amount || '') || ''}" oninput="updateOtherTotals()">
-        <button type="button" class="btn btn-outline btn-sm" title="Remove this charge" onclick="removeExtraChargeRow(this)">✕</button>
+        <button type="button" class="btn btn-outline btn-sm" title="Remove this cost" onclick="removeExtraChargeRow(this)">✕</button>
       </div>`;
     }
     function renderOtherExtraCharges(f, recTotal) {
@@ -2017,20 +2021,21 @@
         <div id="bf-extras-box" data-received="${recTotal}" style="border:1px solid var(--border); border-radius:var(--radius-sm); padding:12px 14px; margin-bottom:14px; background:#FFFBEB;">
           <label style="display:flex; align-items:center; gap:8px; font-weight:700; cursor:pointer; margin:0;">
             <input type="checkbox" id="bf-extras-on" class="bf-extra" ${on ? "checked" : ""} onchange="toggleExtraCharges()">
-            Add additional charges / details (print, delivery, etc.)
+            Add internal cost (print, delivery, etc.)
           </label>
           <div id="bf-extras-rows-wrap" style="margin-top:12px; ${on ? "" : "display:none;"}">
             <div id="bf-extras-rows">${rows}</div>
-            <button type="button" class="btn btn-outline btn-sm" onclick="addExtraChargeRow()">+ Add another charge</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="addExtraChargeRow()">+ Add another cost</button>
           </div>
           <div style="margin-top:12px; display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; font-size:13.5px;">
-            <span>Additional charges: <b id="bf-extras-sum">${formatINR(on ? otherExtrasTotal(list) : 0)}</b></span>
+            <span>Internal Cost: <b id="bf-extras-sum">${formatINR(on ? otherExtrasTotal(list) : 0)}</b></span>
             <span>Total Price to Client: <b id="bf-other-total" style="color:var(--brand);">${formatINR(+f.sell || 0)}</b></span>
           </div>
         </div>`;
     }
     function readExtraChargeRows() {
       return Array.from(document.querySelectorAll("#bf-extras-rows .extra-row")).map(row => ({
+        date: row.querySelector(".bf-extra-date").value || localDate(),
         desc: String(row.querySelector(".bf-extra-desc").value || "").trim().slice(0, 200),
         amount: Math.max(0, +row.querySelector(".bf-extra-amt").value || 0)
       })).filter(x => x.desc || x.amount);
@@ -2061,7 +2066,7 @@
       const rows = document.getElementById("bf-extras-rows");
       const row = btn.closest(".extra-row");
       if (rows.children.length > 1) row.remove();
-      else row.querySelectorAll("input").forEach(i => { i.value = ""; });
+      else row.querySelectorAll("input").forEach(i => { i.value = i.type === "date" ? localDate() : ""; });
       __bookingDirty = true;
       updateOtherTotals();
     }
@@ -2610,7 +2615,7 @@
       } else if (f.service === 'other') {
         if (!String(f.what || '').trim()) missing.push('Service Description');
       }
-      if (!(+f.sell > 0)) missing.push('Client Selling Price');
+      if (!(+f.sell > 0) && !(f.service === 'other' && f.priceUnconfirmed)) missing.push('Client Selling Price');
       return missing;
     }
 
@@ -2785,6 +2790,7 @@
           }
           f.sell = f.otherBase + (f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
         }
+        if (has("bf-price-unconfirmed")) f.priceUnconfirmed = document.getElementById("bf-price-unconfirmed").checked;
         if (has("bf-ourprice")) {
           f.ourPrice = Math.max(0, +val("bf-ourprice") || 0);
           f.cost = f.ourPrice;
@@ -2810,7 +2816,7 @@
       }
       const restore = keys => keys.forEach(k=>{ if (Object.prototype.hasOwnProperty.call(before,k)) f[k]=before[k]; else delete f[k]; });
       if (!canEditDetails(before)) restore(['client','mobile','address','dest','start','end','pax','from','to','depart','ret','airline','tripType','passengers','paxNames','hotel','city','checkin','checkout','rooms','country','visaType','appt','what','date']);
-      if (!canEditPrice(before)) restore(['sell','otherBase','extrasOn','extraCharges']);
+      if (!canEditPrice(before)) restore(['sell','otherBase','extrasOn','extraCharges','priceUnconfirmed']);
       if (!can('costing')) restore(['salesKnows','dmcName','dmcNet','cost','costPending','ourPrice','supplier']);
       if (!can('ticketing')) restore(['ticketNo','pnr','fareType','ticketStatus','issueDate']);
       if (can('invoice')) {
@@ -3730,6 +3736,16 @@
         }
       }
     });
+
+    // Number boxes: stop the mouse wheel and arrow keys from changing values by accident.
+    document.addEventListener('wheel', e => {
+      const el = e.target;
+      if (el && el.type === 'number' && document.activeElement === el) el.blur();
+    }, { passive: true, capture: true });
+    document.addEventListener('keydown', e => {
+      const el = e.target;
+      if (el && el.type === 'number' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) e.preventDefault();
+    }, true);
 
     // Dates: the year must be exactly 4 digits (stops typos like 12/08/20232).
     function limitDateInputs(root) {
