@@ -3,7 +3,7 @@
  *   -> { token, expiresAt, user }   (user never includes a password)
  * POST { action: "register", name, username, role, password }
  *   -> { ok: true }                 (account waits for admin approval)
- * POST { action: "updateAccount", currentPassword, newUsername?, newPassword? }
+ * POST { action: "updateAccount", currentPassword, newUsername?, newName?, newPassword? }
  *   (needs the login token) -> { token, expiresAt, user }
  *   Lets any signed-in person change their own username and/or password.
  */
@@ -89,8 +89,10 @@ export default async function handler(req, res) {
       }
       const newUsername = String(body.newUsername || "").trim().toLowerCase();
       const newPassword = String(body.newPassword || "");
+      const newName = String(body.newName || "").trim().replace(/\s+/g, " ").slice(0, 100);
       const renaming = newUsername && newUsername !== me.username.toLowerCase();
-      if (!renaming && !newPassword) return res.status(400).json({ error: "Enter a new username or a new password." });
+      const renamingName = newName && newName !== (me.name || "");
+      if (!renaming && !renamingName && !newPassword) return res.status(400).json({ error: "Change your name or username, or enter a new password." });
       if (renaming) {
         if (me.username.toLowerCase() === "shahinsha") {
           return res.status(400).json({ error: "The owner account username (shahinsha) cannot be changed. You can still change its password." });
@@ -102,14 +104,21 @@ export default async function handler(req, res) {
       const oldName = me.username;
       const updated = { ...me, authVersion: (me.authVersion || 0) + 1 };
       if (renaming) updated.username = newUsername;
+      if (renamingName) updated.name = newName;
       if (newPassword) updated.passwordHash = hashPassword(newPassword);
       await setJSON(KEY_USERS, users.map(u => (u === me ? updated : u)));
-      if (renaming) {
-        // Keep their bookings linked to them under the new username.
+      if (renaming || renamingName) {
+        // Keep their bookings linked to them under the new username / name.
         const db = await getJSON(KEY_DB);
         if (db && Array.isArray(db.bookings)) {
           let changed = false;
-          db.bookings.forEach(b => { if (b && b.ownerUsername === oldName) { b.ownerUsername = newUsername; changed = true; } });
+          db.bookings.forEach(b => {
+            if (b && b.ownerUsername === oldName) {
+              if (renaming) b.ownerUsername = newUsername;
+              if (renamingName) b.owner = newName;
+              changed = true;
+            }
+          });
           if (changed) await setJSON(KEY_DB, db);
         }
       }

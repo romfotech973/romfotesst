@@ -987,7 +987,7 @@
           <span id="nav-user-name">Arjun (Sales)</span>
         </div>
         <button class="btn btn-outline btn-sm" onclick="manualSync()" title="Reload latest data from other sessions">🔄 Sync</button>
-        <button class="btn btn-outline btn-sm" onclick="openMyAccount()" title="Change your username or password">👤 My Account</button>
+        <button class="btn btn-outline btn-sm" onclick="openMyAccount()" title="Change your name, username or password">👤 My Account</button>
         <button class="btn btn-outline btn-sm" onclick="handleLogout()">Logout</button>
       </div>
     </header>
@@ -1439,7 +1439,7 @@
       if(location.protocol!=='file:') { location.replace('signin.html'); return; }
       document.getElementById('login-page').style.display='flex'; initSignIn();
     }
-    /* ===== MY ACCOUNT: every signed-in person can change their own username / password ===== */
+    /* ===== MY ACCOUNT: every signed-in person can change their own name / username / password ===== */
     function openMyAccount() {
       const me = signedInUser(); if (!me) return;
       if (document.getElementById('my-account-modal')) return;
@@ -1452,6 +1452,8 @@
         <form id="my-account-form" style="background:#fff; border-radius:14px; max-width:440px; width:100%; padding:24px; box-shadow:0 20px 60px rgba(0,0,0,0.3); max-height:90dvh; overflow:auto;">
           <b style="display:block; font-size:17px; margin-bottom:4px;">👤 My Account</b>
           <p style="font-size:13px; color:#64748B; margin:0 0 16px;">${htmlEscape(me.name || me.username)} · ${htmlEscape(ROLES[me.role].label)}</p>
+          <div class="form-group"><label for="acc-name">Full name</label>
+            <input id="acc-name" class="form-control" autocomplete="name" maxlength="100" value="${htmlEscape(me.name || '')}" required></div>
           <div class="form-group"><label for="acc-username">Username</label>
             <input id="acc-username" class="form-control" autocomplete="username" value="${htmlEscape(me.username)}" pattern="[A-Za-z0-9_.-]{2,50}" ${owner ? 'readonly title="The owner account username cannot be changed"' : ''} required>
             ${owner ? '<small style="color:#64748B;">The owner account username cannot be changed.</small>' : '<small style="color:#64748B;">2-50 letters, numbers, dot, dash or underscore.</small>'}</div>
@@ -1479,6 +1481,8 @@
     async function saveMyAccount() {
       const me = signedInUser(); if (!me) return;
       const msg = text => { document.getElementById('acc-msg').textContent = text; };
+      const newName = document.getElementById('acc-name').value.trim().replace(/\s+/g, ' ').slice(0, 100);
+      const renamingName = newName !== (me.name || '');
       const newUsername = document.getElementById('acc-username').value.trim().toLowerCase();
       const newPassword = document.getElementById('acc-newpass').value;
       const currentPassword = document.getElementById('acc-curpass').value;
@@ -1486,7 +1490,8 @@
       if (!/^[a-z0-9_.-]{2,50}$/.test(newUsername)) { msg('Username: 2-50 letters, numbers, dot, dash or underscore.'); return; }
       if (newPassword && newPassword.length < 8) { msg('Use at least 8 characters for the new password.'); return; }
       if (newPassword !== document.getElementById('acc-newpass2').value) { msg('The new passwords do not match.'); return; }
-      if (!renaming && !newPassword) { msg('Change your username or enter a new password.'); return; }
+      if (!newName) { msg('Enter your full name.'); return; }
+      if (!renaming && !renamingName && !newPassword) { msg('Change your name or username, or enter a new password.'); return; }
       if (!currentPassword) { msg('Enter your current password to confirm.'); return; }
       if (__bookingDirty && !confirm('You have unsaved booking changes. Saving your account reloads the page and they will be lost. Continue?')) return;
       const btn = document.getElementById('acc-save'); btn.disabled = true; btn.textContent = 'Saving…';
@@ -1494,7 +1499,7 @@
         if (typeof cloudToken === 'function' && cloudToken()) {
           const res = await fetch('/api/auth', { method: 'POST', cache: 'no-store',
             headers: cloudHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ action: 'updateAccount', currentPassword, newUsername, newPassword }) });
+            body: JSON.stringify({ action: 'updateAccount', currentPassword, newUsername, newName, newPassword }) });
           let data = {}; try { data = await res.json(); } catch (_) {}
           if (!res.ok || !data.token) { msg(data.error || 'Could not save. Please try again.'); return; }
           // Switch this tab to the updated account, then download the renamed data
@@ -1512,16 +1517,17 @@
           if (renaming && users.some(x => x !== u && x.username.toLowerCase() === newUsername)) { msg('That username is already taken. Choose another one.'); return; }
           const oldName = u.username;
           if (renaming) u.username = newUsername;
+          if (renamingName) u.name = newName;
           if (newPassword) u.password = newPassword;
           u.authVersion = (u.authVersion || 0) + 1;
           if (!saveUsers(users)) return;
           refreshFromStorage();
-          DB.bookings.forEach(b => { if (b.ownerUsername === oldName) b.ownerUsername = u.username; });
+          DB.bookings.forEach(b => { if (b.ownerUsername === oldName) { b.ownerUsername = u.username; if (renamingName) b.owner = newName; } });
           saveData();
           createAuthSession(u, null);
         }
         addLog(currentUser, ROLES[currentRole].label, newUsername, 'Own account updated',
-          [renaming ? 'username ' + me.username + ' → ' + newUsername : '', newPassword ? 'password changed' : ''].filter(Boolean).join(', '));
+          [renamingName ? 'name ' + (me.name || '') + ' → ' + newName : '', renaming ? 'username ' + me.username + ' → ' + newUsername : '', newPassword ? 'password changed' : ''].filter(Boolean).join(', '));
         __bookingDirty = false;
         alert('Your account was updated.' + (renaming ? '\n\nFrom now on, log in with the username: ' + newUsername : '') +
           (newPassword ? '\n\nUse your new password next time you log in. Your other devices are signed out.' : ''));
@@ -1746,19 +1752,20 @@
     function canDeleteBooking(f) {
       if (!f || !canViewBooking(f)) return false;
       if (isAdmin()) return true;
-      return !f.submitted && f.ownerUsername === currentUsername && can('create');
+      return f.ownerUsername === currentUsername;
     }
 
     async function deleteBooking(id) {
       refreshFromStorage();
       const f = DB.bookings.find(b => b.id === id);
-      if (!canDeleteBooking(f)) { alert('You can delete only your own draft bookings. Ask an administrator to delete submitted bookings.'); return; }
+      if (!canDeleteBooking(f)) { alert('You can delete only your own bookings. Ask an administrator to delete this one.'); return; }
       const rec = (f.receipts || []).reduce((a, r) => a + receiptAmt(r), 0);
       const who = f.client ? ' (' + f.client + ')' : '';
       const ok = await dangerConfirm({
         title: 'Delete booking ' + f.id + '?',
         html: 'Booking <b>' + htmlEscape(f.id + who) + '</b> will be removed from all lists and reports.' +
-          (rec > 0 ? '<br><br><b>' + formatINR(rec) + '</b> of client payments recorded on it will be deleted too.' : ''),
+          (rec > 0 ? '<br><br><b>' + formatINR(rec) + '</b> of client payments recorded on it will be deleted too.' : '') +
+          (f.supplierPaid ? '<br><br>A supplier payment of <b>' + formatINR(f.cost) + '</b> was already recorded for it.' : ''),
         confirmLabel: 'Delete booking'
       });
       if (!ok) return;
@@ -2117,32 +2124,6 @@
           </div>
         </div>
 
-        <!-- SECTION 6: ACCOUNTS, INVOICING & VYAPAR -->
-        ${can("invoice") ? `
-        <div class="sec-card conf">
-          <div class="sec-head">
-            <div class="sec-title" style="color:var(--conf);">🧾 Accounts & Vyapar Invoicing</div>
-            <span class="badge badge-purple">Confidential Accounts Desk</span>
-          </div>
-          <div class="sec-body">
-            <div class="form-grid-3">
-              <div class="form-group">
-                <label>Official Tax Invoice No.</label>
-                <input type="text" id="bf-inv" class="form-control" value="${htmlEscape(f.invoiceNo || "")}" placeholder="e.g. RH/26-27/0120" >
-              </div>
-              <div class="form-group" style="justify-content:flex-end;">
-                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; padding-top:24px;">
-                  <input type="checkbox" id="bf-vyapar" ${f.vyapar ? "checked" : ""} >
-                  <b>✓ Entered in Vyapar Accounting Software</b>
-                </label>
-              </div>
-              <div class="form-group">
-                <label>Quick Action</label>
-                <button class="btn btn-outline" style="border-color:var(--conf); color:var(--conf);" onclick="saveBookingInvoice('${htmlEscape(f.id)}')">Save Invoice Details</button>
-              </div>
-            </div>
-          </div>
-        </div>` : ''}
       `;
       applyBookingPermissions(f, container);
     }
@@ -2153,6 +2134,7 @@
        f.extraCharges the extra lines; f.sell (total to client) = base + extras,
        so every list, balance and report includes the extra charges. */
     let __extraRowSeq = 0;
+    function canEditInternalCost(f) { return canEditPrice(f) || can('costing'); }
     function otherExtrasTotal(list) {
       return (list || []).reduce((a, x) => a + (Math.max(0, +x.amount || 0)), 0);
     }
@@ -2969,7 +2951,14 @@
       }
       const restore = keys => keys.forEach(k=>{ if (Object.prototype.hasOwnProperty.call(before,k)) f[k]=before[k]; else delete f[k]; });
       if (!canEditDetails(before)) restore(['client','mobile','address','dest','start','end','pax','from','to','depart','ret','airline','tripType','passengers','paxNames','hotel','city','checkin','checkout','rooms','country','visaType','appt','what','date']);
-      if (!canEditPrice(before)) restore(['sell','otherBase','extrasOn','extraCharges','priceUnconfirmed']);
+      if (!canEditPrice(before)) restore(['sell','otherBase','priceUnconfirmed']);
+      if (f.service === 'other') {
+        // Internal costs can be added by anyone with costing rights, even after submit
+        // (Accounts approves them before they are paid).
+        if (!canEditInternalCost(before)) restore(['extrasOn','extraCharges']);
+        const base = f.priceUnconfirmed ? 0 : (f.otherBase != null ? +f.otherBase || 0 : Math.max(0, (+before.sell || 0) - (before.extrasOn ? otherExtrasTotal(before.extraCharges) : 0)));
+        f.sell = base + (f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
+      }
       if (!can('costing')) restore(['salesKnows','dmcName','dmcNet','cost','costPending','ourPrice','supplier']);
       if (!can('ticketing')) restore(['ticketNo','pnr','fareType','ticketStatus','issueDate']);
       if (can('invoice')) {
@@ -2986,8 +2975,20 @@
         if (has('bf-supplier')) f.supplier=txt('bf-supplier');
         f.costPending=!(f.cost>0);
       }
+      if (f.service === 'other') {
+        // Internal cost rows are paid out through Supplier Payments (approved by Accounts).
+        const rows = f.extrasOn && Array.isArray(f.extraCharges) ? f.extraCharges : [];
+        const total = otherExtrasTotal(rows);
+        f.cost = rows.length ? total : (f.extrasOn ? 0 : (+f.ourPrice || 0));
+        f.costPending = !(f.cost > 0);
+        if (rows.length) f.supplier = 'Internal cost: ' + rows.map(x => x.desc || 'Item').join(', ');
+      }
       if (f.cost!==before.cost || f.dmcName!==before.dmcName || f.supplier!==before.supplier) {
-        if (before.supplierPaid) { restore(['cost','dmcNet','dmcName','supplier','ourPrice','salesKnows','costPending']); alert('Supplier cost is locked after payout.'); }
+        if (before.supplierPaid) {
+          restore(['cost','dmcNet','dmcName','supplier','ourPrice','salesKnows','costPending']);
+          if (f.service === 'other') restore(['sell','otherBase','extrasOn','extraCharges']);
+          alert(f.service === 'other' ? 'Internal costs are locked after they have been paid.' : 'Supplier cost is locked after payout.');
+        }
         else f.opsApproved=false;
       }
     }
@@ -3056,7 +3057,7 @@
       });
 
       const toPay = visibleBookings().filter(b => b.opsApproved && !b.supplierPaid);
-      const readyForInvoice = visibleBookings().filter(b => b.submitted && b.cost > 0 && !b.invoiceNo);
+      const costsToApprove = visibleBookings().filter(b => b.service === 'other' && b.submitted && b.cost > 0 && !b.opsApproved && !b.supplierPaid);
 
       container.innerHTML = `
         <div class="actionbar">
@@ -3150,47 +3151,37 @@
           </div>
         </div>
 
-        <!-- TASK 3: RAISE INVOICES & VYAPAR -->
+        <!-- TASK 3: APPROVE INTERNAL COSTS (OTHER SERVICES) -->
         <div class="sec-card">
           <div class="sec-head">
             <div class="sec-title">
-              <span class="badge badge-brand">3</span> Raise Invoices & Enter in Vyapar
+              <span class="badge badge-brand">3</span> Approve Internal Costs (Other Services)
             </div>
-            <span class="badge badge-purple">${readyForInvoice.length} Ready for Invoicing</span>
+            <span class="badge ${costsToApprove.length ? "badge-warning" : "badge-success"}">${costsToApprove.length} Waiting for Approval</span>
           </div>
           <div class="sec-body">
-            <p style="color:var(--text-muted); margin-bottom:12px;">Costing is confirmed. Generate invoice numbers and record them into Vyapar.</p>
+            <p style="color:var(--text-muted); margin-bottom:12px;">Internal costs added by staff (print, delivery, etc.). Approve them, then pay them under <b>Pay Approved Suppliers</b>.</p>
             <div class="tbl-wrapper">
               <table>
                 <thead>
                   <tr>
                     <th>Booking</th>
                     <th>Client</th>
-                    <th class="num">Selling Price</th>
-                    <th class="num">Supplier Cost</th>
-                    <th class="num" style="color:var(--conf);">Markup</th>
-                    <th>Invoice No & Vyapar</th>
+                    <th>Internal Cost Details</th>
+                    <th class="num">Amount</th>
+                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  ${readyForInvoice.length ? readyForInvoice.map(b => `
+                  ${costsToApprove.length ? costsToApprove.map(b => `
                     <tr>
-                      <td><a class="btn-link" onclick="openBookingFile('${htmlEscape(b.id)}')">${htmlEscape(b.id)}</a></td>
+                      <td><a class="btn-link" onclick="openBookingFile('${htmlEscape(b.id)}')">${htmlEscape(b.id)}</a><br><small>${htmlEscape(b.owner || "")}</small></td>
                       <td><strong>${htmlEscape(b.client)}</strong></td>
-                      <td class="num">${formatINR(b.sell)}</td>
-                      <td class="num">${can("seeCost") ? formatINR(b.cost) : "Restricted"}</td>
-                      <td class="num font-weight-bold" style="color:var(--conf);">${can("seeMarkup") ? formatINR(b.sell - b.cost) : "Restricted"}</td>
-                      <td>
-                        <div style="display:flex; gap:6px; align-items:center;">
-                          <input type="text" id="today-inv-${htmlEscape(b.id)}" class="form-control" style="width:130px; padding:4px 8px;" placeholder="RH/26/0000">
-                          <label style="font-size:11px; display:flex; align-items:center; gap:4px;">
-                            <input type="checkbox" id="today-vy-${htmlEscape(b.id)}"> In Vyapar
-                          </label>
-                          <button class="btn btn-primary btn-sm" onclick="saveTodayInvoice('${htmlEscape(b.id)}')">Save</button>
-                        </div>
-                      </td>
+                      <td>${internalCostListHtml(b)}</td>
+                      <td class="num font-weight-bold" style="color:var(--owed);">${formatINR(b.cost)}</td>
+                      <td>${canApproveCost(b) ? `<button class="btn btn-success btn-sm" onclick="opsApprovePayment('${htmlEscape(b.id)}')">✓ Approve</button>` : '<span class="text-muted">Accounts only</span>'}</td>
                     </tr>
-                  `).join("") : '<tr><td colspan="6" style="text-align:center; padding:16px; color:var(--text-muted);">✓ All completed bookings are invoiced.</td></tr>'}
+                  `).join("") : '<tr><td colspan="5" style="text-align:center; padding:16px; color:var(--text-muted);">✓ No internal costs waiting for approval.</td></tr>'}
                 </tbody>
               </table>
             </div>
@@ -3216,23 +3207,6 @@
       showToast("Supplier payment recorded!");
     }
 
-    function saveTodayInvoice(fileId) {
-      if (!requireBooking(fileId, 'invoice')) return;
-      const b = DB.bookings.find(x => x.id === fileId);
-      const inv = document.getElementById("today-inv-" + fileId).value.trim();
-      const vy = document.getElementById("today-vy-" + fileId).checked;
-      if (!inv) {
-        alert("Please enter invoice number.");
-        return;
-      }
-      b.invoiceNo = inv;
-      b.vyapar = vy;
-      addLog(currentUser, ROLES[currentRole].label, b.id, "Invoice raised", `${inv} ${vy ? "(In Vyapar)" : ""}`);
-      saveData();
-      renderMain();
-      showToast("Invoice saved for " + b.id);
-    }
-
     /* ========================================================
        PAGE 4: SUPPLIER PAYMENTS APPROVAL PIPELINE
        ======================================================== */
@@ -3253,7 +3227,7 @@
         <!-- 1. WAITING FOR OPERATIONS APPROVAL -->
         <div class="sec-card">
           <div class="sec-head">
-            <div class="sec-title">1. Waiting for Operations Approval</div>
+            <div class="sec-title">1. Waiting for Approval</div>
             <span class="badge badge-warning">${waitingOps.length} Payments</span>
           </div>
           <div class="sec-body">
@@ -3276,11 +3250,11 @@
                       <td><strong>${htmlEscape(b.client)}</strong></td>
                       <td>${can("seeSupplier") ? htmlEscape(b.dmcName || b.supplier || "Supplier") : "Restricted"}</td>
                       <td class="num font-weight-bold">${can("seeCost") ? formatINR(b.cost) : "Restricted"}</td>
-                      <td><span class="badge badge-warning">Awaiting Ops Approval</span></td>
+                      <td><span class="badge badge-warning">${b.service === 'other' ? 'Awaiting Accountant Approval' : 'Awaiting Ops Approval'}</span>${b.service === 'other' ? internalCostListHtml(b) : ''}</td>
                       <td>
-                        ${can("approve") ? `
+                        ${canApproveCost(b) ? `
                           <button class="btn btn-success btn-sm" onclick="opsApprovePayment('${htmlEscape(b.id)}')">✓ Approve for Payment</button>
-                        ` : '<span class="text-muted">Operations Only</span>'}
+                        ` : `<span class="text-muted">${b.service === 'other' ? 'Accounts Only' : 'Operations Only'}</span>`}
                       </td>
                     </tr>
                   `).join("") : '<tr><td colspan="6" style="text-align:center; padding:16px; color:var(--text-muted);">No payments waiting for approval.</td></tr>'}
@@ -3360,17 +3334,29 @@
       `;
     }
 
+    // Other-service internal costs are approved by Accounts; supplier/DMC costs by Operations.
+    function canApproveCost(b) {
+      if (!b) return false;
+      if (isAdmin()) return true;
+      return b.service === 'other' ? (can('payout') || can('verify')) : can('approve');
+    }
+    function internalCostListHtml(b) {
+      const list = (b.extrasOn && Array.isArray(b.extraCharges)) ? b.extraCharges : [];
+      if (!list.length) return '<small class="text-muted">Internal cost</small>';
+      return list.map(x => `<div style="font-size:12.5px;">${htmlEscape(x.date || "")} · ${htmlEscape(x.desc || "—")} · <b>${formatINR(x.amount)}</b></div>`).join("");
+    }
+
     function opsApprovePayment(fileId) {
       const record=loadData().bookings.find(b=>b.id===fileId);
       if (!record?.submitted || !(record.cost>0) || record.opsApproved || record.supplierPaid) return;
-      if (!requireBooking(fileId, 'approve')) return;
+      if (!requireBooking(fileId) || !canApproveCost(record)) { alert(record.service === 'other' ? 'Internal costs are approved by Accounts.' : 'Supplier payments are approved by Operations.'); return; }
       refreshFromStorage();
       const b = DB.bookings.find(x => x.id === fileId);
       b.opsApproved = true;
       addLog(currentUser, ROLES[currentRole].label, b.id, "Payment approved", `${can("seeCost") ? formatINR(b.cost) : "Restricted"} to Accounts`);
       saveData();
       renderMain();
-      showToast("Approved! Accounts team can now release payment.");
+      showToast(b.service === 'other' ? "Approved! Pay it under Pay Approved Suppliers." : "Approved! Accounts team can now release payment.");
     }
 
     /* ========================================================
