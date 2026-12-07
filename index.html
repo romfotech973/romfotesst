@@ -1420,6 +1420,89 @@
     }
     function canConvertCurrency() { return isAdmin() || can('verify'); }
 
+    /* ===== PRICE & DMC NET RATE CURRENCIES =====
+       Total Price to Client (f.sellCur/f.sellFx) and the DMC net rate (f.dmcCur/f.dmcFx)
+       can be entered in another currency. They count in ₹ totals only after Accounts
+       converts them (f.sellInr / f.dmcInr); until then they are shown separately. */
+    function priceCur(f) { return f && f.sellCur && f.sellCur !== 'INR' && CURRENCIES.includes(f.sellCur) ? f.sellCur : 'INR'; }
+    function dmcCurOf(f) { return f && f.dmcCur && f.dmcCur !== 'INR' && CURRENCIES.includes(f.dmcCur) ? f.dmcCur : 'INR'; }
+    function pricePending(f) { return priceCur(f) !== 'INR' && +f.sellFx > 0 && !(+f.sellInr > 0) && !(f.service === 'other' && f.priceUnconfirmed); }
+    function dmcPending(f) { return f.service === 'tour' && !!f.salesKnows && dmcCurOf(f) !== 'INR' && +f.dmcFx > 0 && !(+f.dmcInr > 0); }
+    function priceBaseInr(f) {
+      if (f.service === 'other' && f.priceUnconfirmed) return 0;
+      if (priceCur(f) !== 'INR') return +f.sellInr > 0 ? +f.sellInr : 0;
+      return f.service === 'other' && f.otherBase != null ? (+f.otherBase || 0) : (+f.sell || 0);
+    }
+    function curSelectHtml(id, cur, extra) {
+      return `<select id="${id}" class="form-control" title="Currency" style="width:84px; flex:0 0 84px; padding-left:8px; padding-right:4px;"${extra || ''}>
+        ${CURRENCIES.map(c => `<option value="${c}"${c === cur ? ' selected' : ''}>${c}</option>`).join('')}</select>`;
+    }
+    // Balance: the ₹ part (counted in totals) and, for an unconverted foreign price, the foreign part.
+    function balanceInfo(f) {
+      const receipts = f.receipts || [];
+      if (!pricePending(f)) {
+        const inr = Math.max(0, (+f.sell || 0) - receipts.reduce((a, r) => a + receiptAmt(r), 0));
+        return { inr, cur: null, fx: 0, html: formatINR(inr), due: inr > 0 };
+      }
+      const cur = priceCur(f);
+      const paidFx = receipts.filter(r => receiptCur(r) === cur).reduce((a, r) => a + receiptOrigAmt(r), 0);
+      const fx = Math.max(0, (+f.sellFx || 0) - paidFx);
+      const inrRec = receipts.filter(r => receiptCur(r) === 'INR').reduce((a, r) => a + receiptAmt(r), 0);
+      const inr = Math.max(0, (+f.sell || 0) - inrRec); // e.g. Other-service internal costs (₹)
+      const parts = [];
+      if (fx > 0 || inr <= 0) parts.push(formatMoney(fx, cur));
+      if (inr > 0) parts.push(formatINR(inr));
+      return { inr, cur, fx, html: htmlEscape(parts.join(' + ')), due: fx > 0 || inr > 0 };
+    }
+    function priceHtml(f) {
+      const cur = priceCur(f);
+      if (cur === 'INR' || !(+f.sellFx > 0)) return formatINR(f.sell);
+      const extra = f.service === 'other' && f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0;
+      if (+f.sellInr > 0) return `${formatINR(f.sell)}<small style="display:block; color:var(--text-muted); font-weight:600;">${htmlEscape(formatMoney(f.sellFx, cur))} @ ₹${htmlEscape(f.sellRate || '')}</small>`;
+      return `${htmlEscape(formatMoney(f.sellFx, cur))}${extra > 0 ? ' + ' + formatINR(extra) : ''}<span class="badge badge-warning" style="display:inline-block; margin-top:3px; font-size:10.5px;">Awaiting INR conversion</span>`;
+    }
+    function sumByCur(items) {
+      const out = {};
+      items.forEach(([c, a]) => { if (c && a > 0) out[c] = (out[c] || 0) + a; });
+      return out;
+    }
+
+    // Accountant: convert a foreign client price or DMC net rate to INR.
+    function convertPriceToINR(fileId, kind) {
+      if (!requireBooking(fileId) || !canConvertCurrency()) { alert('Only Accounts can convert currency.'); return; }
+      if (__bookingDirty && currentEditingFileId === fileId) { alert('Save or discard your changes to this booking first.'); return; }
+      refreshFromStorage();
+      const f = DB.bookings.find(b => b.id === fileId);
+      if (!f) return;
+      const isPrice = kind === 'sell';
+      const pending = isPrice ? pricePending(f) : dmcPending(f);
+      if (!pending) { alert('This amount was already converted or changed. Please refresh.'); renderMain(); return; }
+      const cur = isPrice ? priceCur(f) : dmcCurOf(f), orig = isPrice ? +f.sellFx : +f.dmcFx;
+      const what = isPrice ? 'Client price' : 'DMC net rate';
+      const input = prompt(`${what} of booking ${f.id}${f.client ? ' (' + f.client + ')' : ''}: ${formatMoney(orig, cur)}.
+
+Enter the INR value (₹):`);
+      if (input === null) return;
+      const inr = parseFloat(String(input).replace(/[^0-9.]/g, ''));
+      if (!(inr > 0)) { alert('Enter a valid INR amount.'); return; }
+      const rate = Math.round((inr / orig) * 10000) / 10000;
+      if (!confirm(`Set ${what} to ${formatINR(inr)} for ${formatMoney(orig, cur)}?
+
+Rate: 1 ${cur} = ₹${rate}`)) return;
+      const value = Math.round(inr * 100) / 100;
+      if (isPrice) {
+        f.sellInr = value; f.sellRate = rate;
+        f.sell = priceBaseInr(f) + (f.service === 'other' && f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
+      } else {
+        if (f.supplierPaid) { alert('Supplier cost is locked after payout.'); return; }
+        f.dmcInr = value; f.dmcRate = rate; f.dmcNet = value; f.cost = value; f.costPending = false; f.opsApproved = false;
+      }
+      addLog(currentUser, ROLES[currentRole].label, f.id, "Currency converted", `${what}: ${formatMoney(orig, cur)} → ${formatINR(value)} (1 ${cur} = ₹${rate})`);
+      if (!saveData()) return;
+      renderMain();
+      showToast(what + ' converted to ' + formatINR(value));
+    }
+
     // Accountant: enter the INR value received for an other-currency payment.
     function convertReceiptToINR(fileId, receiptIndex) {
       if (!requireBooking(fileId) || !canConvertCurrency()) { alert('Only Accounts can convert currency.'); return; }
@@ -1448,6 +1531,12 @@
       const sell = +f.sell || 0;
       const receipts = f.receipts || [];
       const recTotal = receipts.reduce((a, b) => a + receiptAmt(b), 0);
+      if (pricePending(f)) {
+        const bi = balanceInfo(f);
+        if (!bi.due) return { label: 'Paid in Full', cls: 'badge-success' };
+        if (receipts.length) return { label: 'Partially Paid', cls: 'badge-brand' };
+        return { label: 'Unpaid', cls: 'badge-warning' };
+      }
       if (recTotal <= 0 && receipts.some(isForeignPending)) return { label: 'Awaiting Conversion', cls: 'badge-brand' };
       if (sell <= 0) {
         if (recTotal > 0) return { label: 'Received ' + formatINR(recTotal), cls: 'badge-brand' };
@@ -1690,7 +1779,9 @@
       // Metrics calculation
       const totalSold = files.reduce((acc, f) => acc + (+f.sell || 0), 0);
       const totalRecv = files.reduce((acc, f) => acc + (f.receipts || []).reduce((racc, r) => racc + receiptAmt(r), 0), 0);
-      const toCollect = Math.max(0, totalSold - totalRecv);
+      const toCollect = files.reduce((acc, f) => acc + balanceInfo(f).inr, 0);
+      const soldForeign = sumByCur(files.filter(pricePending).map(f => [priceCur(f), +f.sellFx]));
+      const dueForeign = sumByCur(files.filter(pricePending).map(f => { const bi = balanceInfo(f); return [bi.cur, bi.fx]; }));
       const totalCost = files.reduce((acc, f) => acc + (+f.cost || 0), 0);
       const totalMarkup = totalSold - totalCost;
 
@@ -1703,10 +1794,12 @@
           <div class="stat-card">
             <span>Total Sold</span>
             <b>${formatINR(totalSold)}</b>
+            ${foreignTotalsHtml(soldForeign)}
           </div>
           <div class="stat-card">
             <span>To Collect (Balance)</span>
             <b style="color:var(--warning);">${formatINR(toCollect)}</b>
+            ${foreignTotalsHtml(dueForeign)}
           </div>
           <div class="stat-card">
             <span>Received</span>
@@ -1770,7 +1863,7 @@
       }
       return files.map(f => {
         const rec = (f.receipts || []).reduce((a, b) => a + receiptAmt(b), 0);
-        const bal = Math.max(0, (+f.sell || 0) - rec);
+        const bi = balanceInfo(f);
         const mk = (+f.sell || 0) - (+f.cost || 0);
 
         let svcLabel = "Tour";
@@ -1793,9 +1886,9 @@
             <td><strong>${htmlEscape(f.client)}</strong><br><small class="mono text-muted">${htmlEscape(f.mobile)}</small></td>
             <td>${htmlEscape(f.dest || f.country || (f.from ? f.from + " ➔ " + f.to : "—"))}</td>
             <td>${htmlEscape(f.start || f.depart || f.appt || "—")}</td>
-            <td class="num"><strong>${formatINR(f.sell)}</strong></td>
+            <td class="num"><strong>${priceHtml(f)}</strong></td>
             <td class="num" style="color:var(--success); font-weight:600;">${formatINR(rec)}</td>
-            <td class="num" style="color:${bal > 0 ? "var(--warning)" : "var(--text-muted)"}; font-weight:600;">${formatINR(bal)}</td>
+            <td class="num" style="color:${bi.due ? "var(--warning)" : "var(--text-muted)"}; font-weight:600;">${bi.html}</td>
             ${(can('seeCost') || can('seeMarkup')) ? `
             <td class="num" style="color:var(--conf); font-weight:700;">
               ${can("seeCost") ? formatINR(f.cost) : "Restricted"}<br><small style="color:var(--conf);">${can("seeMarkup") ? formatINR(mk) + " mk" : ""}</small>
@@ -1995,7 +2088,8 @@
       const recTotal = (f.receipts || []).reduce((a, b) => a + receiptAmt(b), 0);
       const recVerified = (f.receipts || []).reduce((a, b) => a + (b.verified ? receiptAmt(b) : 0), 0);
       const sellAmt = +f.sell || 0;
-      const bal = Math.max(0, sellAmt - recTotal);
+      const balInfo = balanceInfo(f);
+      const bal = balInfo.due ? Math.max(balInfo.inr, 1) : 0;
       const mk = sellAmt - (+f.cost || 0);
       const payStatus = getPaymentStatus(f);
 
@@ -2024,7 +2118,7 @@
         <div class="stats-row" style="margin-top:10px;">
           <div class="stat-card">
             <span>Client Selling Price</span>
-            <b>${formatINR(f.sell)}</b>
+            <b>${priceHtml(f)}</b>
           </div>
           <div class="stat-card">
             <span>Received (Recorded)</span>
@@ -2034,7 +2128,7 @@
           </div>
           <div class="stat-card">
             <span>Balance to Collect</span>
-            <b style="color:${bal > 0 ? "var(--warning)" : "var(--text-muted)"};">${formatINR(bal)}</b>
+            <b style="color:${bal > 0 ? "var(--warning)" : "var(--text-muted)"};">${balInfo.html}</b>
           </div>
           ${(can('seeCost') || can('seeMarkup')) ? `
           <div class="stat-card conf">
@@ -2107,8 +2201,14 @@
             <div class="form-grid-3" style="margin-bottom:14px;">
               <div class="form-group">
                 <div id="bf-sell-wrap" ${f.service === "other" && f.priceUnconfirmed ? 'style="display:none;"' : ''}>
-                <label>${f.service === "other" ? "Service Price (₹) *" : "Total Price to Client (₹) *"}</label>
-                <input type="number" id="bf-sell" class="form-control" value="${(() => { const v = f.service === "other" && f.otherBase != null ? +f.otherBase : sellAmt; return v ? v : ''; })()}" min="0" step="0.01" placeholder="Enter"${f.service === "other" ? ' oninput="updateOtherTotals()"' : ''}>
+                <label>${f.service === "other" ? "Service Price *" : "Total Price to Client *"}</label>
+                <div style="display:flex; gap:6px; min-width:0;">
+                <input type="number" id="bf-sell" class="form-control" style="min-width:0; flex:1;" value="${(() => { const v = priceCur(f) !== 'INR' ? +f.sellFx : (f.service === "other" && f.otherBase != null ? +f.otherBase : sellAmt); return v ? v : ''; })()}" min="0" step="0.01" placeholder="Enter"${f.service === "other" ? ' oninput="updateOtherTotals()"' : ''}>
+                ${curSelectHtml('bf-sell-cur', priceCur(f), f.service === "other" ? ' onchange="updateOtherTotals()"' : '')}
+                </div>
+                ${priceCur(f) !== 'INR' && +f.sellFx > 0 ? (+f.sellInr > 0
+                  ? `<small style="display:block; margin-top:4px; color:var(--text-muted);">Converted: ${formatINR(f.sellInr)} (1 ${priceCur(f)} = ₹${htmlEscape(f.sellRate || '')}). Changing the amount or currency needs a new conversion.</small>`
+                  : `<small style="display:block; margin-top:4px; color:#B45309; font-weight:600;">Not in ₹ totals until Accounts converts it.</small>${canConvertCurrency() ? `<button type="button" class="btn btn-outline btn-sm" style="margin-top:4px;" onclick="convertPriceToINR('${htmlEscape(f.id)}','sell')">💱 Convert to INR</button>` : ''}`) : ''}
                 </div>
                 ${f.service === "other" ? `
                 <label style="display:flex; align-items:center; gap:7px; margin-top:8px; font-weight:600; font-size:12.5px; color:#92400E; cursor:pointer;">
@@ -2127,7 +2227,7 @@
               <div class="form-group">
                 <label>Pending Client Balance</label>
                 <div class="calc-box" title="Calculated automatically: total price minus payments received">
-                  <b id="bf-pending-display" style="color:${bal > 0 ? "var(--warning)" : "var(--success)"};">${formatINR(bal)}</b>
+                  <b id="bf-pending-display" style="color:${bal > 0 ? "var(--warning)" : "var(--success)"};">${balInfo.html}</b>
                   <small>🔒 Auto-calculated</small>
                 </div>
               </div>
@@ -2254,8 +2354,14 @@
       const total = base + extras;
       const bal = Math.max(0, total - (+box.dataset.received || 0));
       document.getElementById("bf-extras-sum").textContent = formatINR(extras);
-      document.getElementById("bf-other-total").textContent = formatINR(total);
+      const cur = document.getElementById("bf-sell-cur")?.value || 'INR';
       const pend = document.getElementById("bf-pending-display");
+      if (cur !== 'INR' && base > 0) {
+        document.getElementById("bf-other-total").textContent = formatMoney(base, cur) + (extras > 0 ? ' + ' + formatINR(extras) : '');
+        if (pend) { pend.textContent = 'Updated after saving'; pend.style.color = 'var(--text-muted)'; }
+        return;
+      }
+      document.getElementById("bf-other-total").textContent = formatINR(total);
       if (pend) { pend.textContent = formatINR(bal); pend.style.color = bal > 0 ? "var(--warning)" : "var(--success)"; }
     }
     function toggleExtraCharges() {
@@ -2446,8 +2552,14 @@
                 <input type="text" id="bf-dmcname" class="form-control" value="${htmlEscape(f.dmcName || "")}" placeholder="e.g. Desert Rose Tourism Dubai, Sayami Bali, Europe Express" style="padding:10px 14px; font-size:14px; border-radius:8px;">
               </div>
               <div class="form-group" style="margin-bottom:0;">
-                <label style="font-size:13px; font-weight:700; color:#334155; margin-bottom:6px;">Net Rate (Supplier Cost ₹) *</label>
-                <input type="number" id="bf-dmcnet" class="form-control" value="${(f.dmcNet != null && +f.dmcNet !== 0) ? f.dmcNet : ((f.cost != null && +f.cost !== 0) ? f.cost : '')}" placeholder="Enter" style="padding:10px 14px; font-size:14px; font-weight:600; border-radius:8px;">
+                <label style="font-size:13px; font-weight:700; color:#334155; margin-bottom:6px;">Net Rate (Supplier Cost) *</label>
+                <div style="display:flex; gap:6px; min-width:0;">
+                <input type="number" id="bf-dmcnet" class="form-control" value="${dmcCurOf(f) !== 'INR' ? (+f.dmcFx || '') : ((f.dmcNet != null && +f.dmcNet !== 0) ? f.dmcNet : ((f.cost != null && +f.cost !== 0) ? f.cost : ''))}" placeholder="Enter" style="padding:10px 14px; font-size:14px; font-weight:600; border-radius:8px; min-width:0; flex:1;">
+                ${curSelectHtml('bf-dmc-cur', dmcCurOf(f))}
+                </div>
+                ${dmcCurOf(f) !== 'INR' && +f.dmcFx > 0 ? (+f.dmcInr > 0
+                  ? `<small style="display:block; margin-top:4px; color:var(--text-muted);">Converted: ${formatINR(f.dmcInr)} (1 ${dmcCurOf(f)} = ₹${htmlEscape(f.dmcRate || '')})</small>`
+                  : `<small style="display:block; margin-top:4px; color:#B45309; font-weight:600;">Not in ₹ cost until Accounts converts it.</small>${canConvertCurrency() ? `<button type="button" class="btn btn-outline btn-sm" style="margin-top:4px;" onclick="convertPriceToINR('${htmlEscape(f.id)}','dmc')">💱 Convert to INR</button>` : ''}`) : ''}
               </div>
             </div>
           </div>
@@ -2824,7 +2936,7 @@
       } else if (f.service === 'other') {
         if (!String(f.what || '').trim()) missing.push('Service Description');
       }
-      if (!(+f.sell > 0) && !(f.service === 'other' && f.priceUnconfirmed)) missing.push('Client Selling Price');
+      if (!(+f.sell > 0) && !(+f.sellFx > 0) && !(f.service === 'other' && f.priceUnconfirmed)) missing.push('Client Selling Price');
       return missing;
     }
 
@@ -2937,7 +3049,15 @@
       if (has("bf-client")) f.client = txt("bf-client") || "";
       if (has("bf-mobile")) f.mobile = txt("bf-mobile") || "";
       if (has("bf-address")) f.address = txt("bf-address") || "";
-      if (has("bf-sell")) f.sell = Math.max(0, +val("bf-sell") || 0);
+      if (has("bf-sell")) {
+        const amt = Math.max(0, +val("bf-sell") || 0);
+        const cur = CURRENCIES.includes(val("bf-sell-cur")) ? val("bf-sell-cur") : 'INR';
+        if (cur === 'INR') { delete f.sellCur; delete f.sellFx; delete f.sellInr; delete f.sellRate; f.sell = amt; }
+        else {
+          if (f.sellCur !== cur || +f.sellFx !== amt) { delete f.sellInr; delete f.sellRate; } // needs a new conversion
+          f.sellCur = cur; f.sellFx = amt; f.sell = +f.sellInr > 0 ? +f.sellInr : 0;
+        }
+      }
 
       if (f.service === "tour") {
         if (has("bf-dest")) f.dest = txt("bf-dest") || "";
@@ -2999,7 +3119,7 @@
           }
         }
         if (has("bf-price-unconfirmed")) f.priceUnconfirmed = document.getElementById("bf-price-unconfirmed").checked;
-        if (has("bf-sell")) f.sell = (f.priceUnconfirmed ? 0 : f.otherBase) + (f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
+        if (has("bf-sell")) f.sell = priceBaseInr(f) + (f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
         if (has("bf-ourprice")) {
           f.ourPrice = Math.max(0, +val("bf-ourprice") || 0);
           f.cost = f.ourPrice;
@@ -3013,7 +3133,15 @@
         f.salesKnows = sKnows.checked;
         if (f.salesKnows) {
           if (has("bf-dmcname")) f.dmcName = txt("bf-dmcname") || "";
-          if (has("bf-dmcnet")) f.dmcNet = Math.max(0, +val("bf-dmcnet") || 0);
+          if (has("bf-dmcnet")) {
+            const amt = Math.max(0, +val("bf-dmcnet") || 0);
+            const cur = CURRENCIES.includes(val("bf-dmc-cur")) ? val("bf-dmc-cur") : 'INR';
+            if (cur === 'INR') { delete f.dmcCur; delete f.dmcFx; delete f.dmcInr; delete f.dmcRate; f.dmcNet = amt; }
+            else {
+              if (f.dmcCur !== cur || +f.dmcFx !== amt) { delete f.dmcInr; delete f.dmcRate; }
+              f.dmcCur = cur; f.dmcFx = amt; f.dmcNet = +f.dmcInr > 0 ? +f.dmcInr : 0;
+            }
+          }
           f.cost = f.dmcNet;
           f.costPending = false;
         } else {
@@ -3025,15 +3153,15 @@
       }
       const restore = keys => keys.forEach(k=>{ if (Object.prototype.hasOwnProperty.call(before,k)) f[k]=before[k]; else delete f[k]; });
       if (!canEditDetails(before)) restore(['client','mobile','address','dest','start','end','pax','from','to','depart','ret','airline','tripType','passengers','paxNames','hotel','city','checkin','checkout','rooms','country','visaType','appt','what','date']);
-      if (!canEditPrice(before)) restore(['sell','otherBase','priceUnconfirmed']);
+      if (!canEditPrice(before)) restore(['sell','otherBase','priceUnconfirmed','sellCur','sellFx','sellInr','sellRate']);
       if (f.service === 'other') {
         // Internal costs can be added by anyone with costing rights, even after submit
         // (Accounts approves them before they are paid).
         if (!canEditInternalCost(before)) restore(['extrasOn','extraCharges']);
-        const base = f.priceUnconfirmed ? 0 : (f.otherBase != null ? +f.otherBase || 0 : Math.max(0, (+before.sell || 0) - (before.extrasOn ? otherExtrasTotal(before.extraCharges) : 0)));
+        const base = f.priceUnconfirmed ? 0 : (priceCur(f) !== 'INR' ? (+f.sellInr || 0) : (f.otherBase != null ? +f.otherBase || 0 : Math.max(0, (+before.sell || 0) - (before.extrasOn ? otherExtrasTotal(before.extraCharges) : 0))));
         f.sell = base + (f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
       }
-      if (!can('costing')) restore(['salesKnows','dmcName','dmcNet','cost','costPending','ourPrice','supplier']);
+      if (!can('costing')) restore(['salesKnows','dmcName','dmcNet','cost','costPending','ourPrice','supplier','dmcCur','dmcFx','dmcInr','dmcRate']);
       if (!can('ticketing')) restore(['ticketNo','pnr','fareType','ticketStatus','issueDate']);
       if (can('invoice')) {
         if (has('bf-inv')) f.invoiceNo=txt('bf-inv');
@@ -3059,7 +3187,7 @@
       }
       if (f.cost!==before.cost || f.dmcName!==before.dmcName || f.supplier!==before.supplier) {
         if (before.supplierPaid) {
-          restore(['cost','dmcNet','dmcName','supplier','ourPrice','salesKnows','costPending']);
+          restore(['cost','dmcNet','dmcName','supplier','ourPrice','salesKnows','costPending','dmcCur','dmcFx','dmcInr','dmcRate']);
           if (f.service === 'other') restore(['sell','otherBase','extrasOn','extraCharges']);
           alert(f.service === 'other' ? 'Internal costs are locked after they have been paid.' : 'Supplier cost is locked after payout.');
         }
@@ -3128,6 +3256,11 @@
 
       const toConvert = [];
       visibleBookings().forEach(b => (b.receipts || []).forEach((r, idx) => { if (isForeignPending(r)) toConvert.push({ b, r, idx }); }));
+      const pricesToConvert = [];
+      visibleBookings().forEach(b => {
+        if (pricePending(b)) pricesToConvert.push({ b, kind: 'sell', what: 'Client price', amt: formatMoney(b.sellFx, priceCur(b)) });
+        if (dmcPending(b)) pricesToConvert.push({ b, kind: 'dmc', what: 'DMC net rate' + (b.dmcName ? ' · ' + b.dmcName : ''), amt: formatMoney(b.dmcFx, dmcCurOf(b)) });
+      });
       const toPay = visibleBookings().filter(b => b.opsApproved && !b.supplierPaid);
       const costsToApprove = visibleBookings().filter(b => b.service === 'other' && b.submitted && b.cost > 0 && !b.opsApproved && !b.supplierPaid);
 
@@ -3186,7 +3319,7 @@
         <div class="sec-card">
           <div class="sec-head">
             <div class="sec-title">💱 Convert Other-Currency Payments to INR</div>
-            <span class="badge ${toConvert.length ? "badge-warning" : "badge-success"}">${toConvert.length} Waiting for Conversion</span>
+            <span class="badge ${(toConvert.length + pricesToConvert.length) ? "badge-warning" : "badge-success"}">${toConvert.length + pricesToConvert.length} Waiting for Conversion</span>
           </div>
           <div class="sec-body">
             <p style="color:var(--text-muted); margin-bottom:12px;">These payments are not in the ₹ totals yet. Click <b>Convert to INR</b> and enter the INR amount received; it then moves into Total Received.</p>
@@ -3214,6 +3347,31 @@
                       <td>${canConvertCurrency() ? `<button class="btn btn-primary btn-sm" onclick="convertReceiptToINR('${htmlEscape(item.b.id)}', ${item.idx})">💱 Convert to INR</button>` : '<span class="text-muted">Accounts only</span>'}</td>
                     </tr>
                   `).join("") : '<tr><td colspan="6" style="text-align:center; padding:16px; color:var(--text-muted);">✓ No other-currency payments waiting.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+            <b style="display:block; margin:16px 0 8px; font-size:13px;">Prices & DMC net rates in other currencies (${pricesToConvert.length})</b>
+            <div class="tbl-wrapper">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Booking</th>
+                    <th>Client</th>
+                    <th>What</th>
+                    <th class="num">Amount</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${pricesToConvert.length ? pricesToConvert.map(item => `
+                    <tr>
+                      <td><a class="btn-link" onclick="openBookingFile('${htmlEscape(item.b.id)}')">${htmlEscape(item.b.id)}</a></td>
+                      <td><strong>${htmlEscape(item.b.client)}</strong></td>
+                      <td>${htmlEscape(item.what)}</td>
+                      <td class="num font-weight-bold">${htmlEscape(item.amt)}</td>
+                      <td>${canConvertCurrency() ? `<button class="btn btn-primary btn-sm" onclick="convertPriceToINR('${htmlEscape(item.b.id)}', '${item.kind}')">💱 Convert to INR</button>` : '<span class="text-muted">Accounts only</span>'}</td>
+                    </tr>
+                  `).join("") : '<tr><td colspan="5" style="text-align:center; padding:16px; color:var(--text-muted);">✓ No prices or net rates waiting.</td></tr>'}
                 </tbody>
               </table>
             </div>
