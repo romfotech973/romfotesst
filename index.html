@@ -1427,7 +1427,10 @@
     function priceCur(f) { return f && f.sellCur && f.sellCur !== 'INR' && CURRENCIES.includes(f.sellCur) ? f.sellCur : 'INR'; }
     function dmcCurOf(f) { return f && f.dmcCur && f.dmcCur !== 'INR' && CURRENCIES.includes(f.dmcCur) ? f.dmcCur : 'INR'; }
     function pricePending(f) { return priceCur(f) !== 'INR' && +f.sellFx > 0 && !(+f.sellInr > 0) && !(f.service === 'other' && f.priceUnconfirmed); }
-    function dmcPending(f) { return f.service === 'tour' && !!f.salesKnows && dmcCurOf(f) !== 'INR' && +f.dmcFx > 0 && !(+f.dmcInr > 0); }
+    // DMC net rate in another currency, not yet converted to ₹.
+    function dmcUnconverted(f) { return f.service === 'tour' && !!f.salesKnows && dmcCurOf(f) !== 'INR' && +f.dmcFx > 0 && !(+f.dmcInr > 0); }
+    // Order: Operations approve the foreign DMC rate first, then Accounts convert it, then pay it.
+    function dmcPending(f) { return dmcUnconverted(f) && !!f.opsApproved && !f.supplierPaid; }
     function priceBaseInr(f) {
       if (f.service === 'other' && f.priceUnconfirmed) return 0;
       if (priceCur(f) !== 'INR') return +f.sellInr > 0 ? +f.sellInr : 0;
@@ -1540,7 +1543,7 @@
         f.sell = priceBaseInr(f) + (f.service === 'other' && f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
       } else {
         if (f.supplierPaid) { alert('Supplier cost is locked after payout.'); return; }
-        f.dmcInr = value; f.dmcRate = rate; f.dmcNet = value; f.cost = value; f.costPending = false; f.opsApproved = false;
+        f.dmcInr = value; f.dmcRate = rate; f.dmcNet = value; f.cost = value; f.costPending = false; // stays approved by Operations
       }
       addLog(currentUser, ROLES[currentRole].label, f.id, "Currency converted", `${what}: ${formatMoney(orig, cur)} → ${formatINR(value)} (1 ${cur} = ₹${rate})`);
       if (!saveData()) return;
@@ -2608,7 +2611,9 @@
                 </div>
                 ${dmcCurOf(f) !== 'INR' && +f.dmcFx > 0 ? (+f.dmcInr > 0
                   ? `<small style="display:block; margin-top:4px; color:var(--text-muted);">Converted: ${formatINR(f.dmcInr)} (1 ${dmcCurOf(f)} = ₹${htmlEscape(f.dmcRate || '')})</small>`
-                  : `<small style="display:block; margin-top:4px; color:#B45309; font-weight:600;">Not in ₹ cost until Accounts converts it.</small>${canConvertCurrency() ? `<button type="button" class="btn btn-outline btn-sm" style="margin-top:4px;" onclick="convertPriceToINR('${htmlEscape(f.id)}','dmc')">💱 Convert to INR</button>` : ''}`) : ''}
+                  : (f.opsApproved
+                    ? `<small style="display:block; margin-top:4px; color:#B45309; font-weight:600;">Approved by Operations · waiting for Accounts to convert to ₹.</small>${canConvertCurrency() ? `<button type="button" class="btn btn-outline btn-sm" style="margin-top:4px;" onclick="convertPriceToINR('${htmlEscape(f.id)}','dmc')">💱 Convert to INR</button>` : ''}`
+                    : `<small style="display:block; margin-top:4px; color:#B45309; font-weight:600;">Waiting for Operations approval, then Accounts convert it to ₹.</small>`)) : ''}
               </div>
             </div>
           </div>
@@ -3234,7 +3239,7 @@
         f.costPending = !(f.cost > 0);
         if (rows.length) f.supplier = 'Internal cost: ' + rows.map(x => x.desc || 'Item').join(', ');
       }
-      if (f.cost!==before.cost || f.dmcName!==before.dmcName || f.supplier!==before.supplier) {
+      if (f.cost!==before.cost || f.dmcName!==before.dmcName || f.supplier!==before.supplier || f.dmcFx!==before.dmcFx || f.dmcCur!==before.dmcCur) {
         if (before.supplierPaid) {
           restore(['cost','dmcNet','dmcName','supplier','ourPrice','salesKnows','costPending','dmcCur','dmcFx','dmcInr','dmcRate']);
           if (f.service === 'other') restore(['sell','otherBase','extrasOn','extraCharges']);
@@ -3310,7 +3315,7 @@
         if (pricePending(b)) pricesToConvert.push({ b, kind: 'sell', what: 'Client price', amt: formatMoney(b.sellFx, priceCur(b)) });
         if (dmcPending(b)) pricesToConvert.push({ b, kind: 'dmc', what: 'DMC net rate' + (b.dmcName ? ' · ' + b.dmcName : ''), amt: formatMoney(b.dmcFx, dmcCurOf(b)) });
       });
-      const toPay = visibleBookings().filter(b => b.opsApproved && !b.supplierPaid);
+      const toPay = visibleBookings().filter(b => b.opsApproved && !b.supplierPaid && b.cost > 0);
       const costsToApprove = visibleBookings().filter(b => b.service === 'other' && b.submitted && b.cost > 0 && !b.opsApproved && !b.supplierPaid);
 
       container.innerHTML = `
@@ -3529,8 +3534,8 @@
        ======================================================== */
     function renderSupplierPaymentsPage(container) {
       if (!requirePermission('supplierPayments')) return;
-      const waitingOps = visibleBookings().filter(b => b.submitted && b.cost > 0 && !b.opsApproved);
-      const approvedToPay = visibleBookings().filter(b => b.opsApproved && !b.supplierPaid);
+      const waitingOps = visibleBookings().filter(b => b.submitted && (b.cost > 0 || dmcUnconverted(b)) && !b.opsApproved && !b.supplierPaid);
+      const approvedToPay = visibleBookings().filter(b => b.opsApproved && !b.supplierPaid && (b.cost > 0 || dmcUnconverted(b)));
       const paidHistory = visibleBookings().filter(b => b.supplierPaid);
 
       container.innerHTML = `
@@ -3566,7 +3571,7 @@
                       <td><a class="btn-link" onclick="openBookingFile('${htmlEscape(b.id)}')">${htmlEscape(b.id)}</a></td>
                       <td><strong>${htmlEscape(b.client)}</strong></td>
                       <td>${can("seeSupplier") ? htmlEscape(b.dmcName || b.supplier || "Supplier") : "Restricted"}</td>
-                      <td class="num font-weight-bold">${can("seeCost") ? formatINR(b.cost) : "Restricted"}</td>
+                      <td class="num font-weight-bold">${can("seeCost") ? (dmcUnconverted(b) ? formatMoney(b.dmcFx, dmcCurOf(b)) : formatINR(b.cost)) : "Restricted"}</td>
                       <td><span class="badge badge-warning">${b.service === 'other' ? 'Awaiting Accountant Approval' : 'Awaiting Ops Approval'}</span>${b.service === 'other' ? internalCostListHtml(b) : ''}</td>
                       <td>
                         ${canApproveCost(b) ? `
@@ -3603,9 +3608,11 @@
                     <tr>
                       <td><a class="btn-link" onclick="openBookingFile('${htmlEscape(b.id)}')">${htmlEscape(b.id)}</a></td>
                       <td><strong>${can("seeSupplier") ? htmlEscape(b.dmcName || b.supplier || "Supplier") : "Restricted"}</strong></td>
-                      <td class="num font-weight-bold" style="color:var(--owed);">${can("seeCost") ? formatINR(b.cost) : "Restricted"}</td>
+                      <td class="num font-weight-bold" style="color:var(--owed);">${can("seeCost") ? (dmcUnconverted(b) ? formatMoney(b.dmcFx, dmcCurOf(b)) : formatINR(b.cost)) : "Restricted"}</td>
                       <td>
-                        <button class="btn btn-primary btn-sm" onclick="recordSupplierPayout('${htmlEscape(b.id)}')">Send Payment & Add UTR</button>
+                        ${dmcUnconverted(b)
+                          ? (canConvertCurrency() ? `<button class="btn btn-outline btn-sm" onclick="convertPriceToINR('${htmlEscape(b.id)}','dmc')">💱 Convert to INR first</button>` : '<span class="badge badge-warning">Waiting for Accounts to convert to ₹</span>')
+                          : `<button class="btn btn-primary btn-sm" onclick="recordSupplierPayout('${htmlEscape(b.id)}')">Send Payment & Add UTR</button>`}
                       </td>
                     </tr>
                   `).join("") : '<tr><td colspan="4" style="text-align:center; padding:16px; color:var(--text-muted);">No approved payments awaiting dispatch.</td></tr>'}
@@ -3665,12 +3672,12 @@
 
     function opsApprovePayment(fileId) {
       const record=loadData().bookings.find(b=>b.id===fileId);
-      if (!record?.submitted || !(record.cost>0) || record.opsApproved || record.supplierPaid) return;
+      if (!record?.submitted || !(record.cost>0 || dmcUnconverted(record)) || record.opsApproved || record.supplierPaid) return;
       if (!requireBooking(fileId) || !canApproveCost(record)) { alert(record.service === 'other' ? 'Internal costs are approved by Accounts.' : 'Supplier payments are approved by Operations.'); return; }
       refreshFromStorage();
       const b = DB.bookings.find(x => x.id === fileId);
       b.opsApproved = true;
-      addLog(currentUser, ROLES[currentRole].label, b.id, "Payment approved", `${can("seeCost") ? formatINR(b.cost) : "Restricted"} to Accounts`);
+      addLog(currentUser, ROLES[currentRole].label, b.id, "Payment approved", `${can("seeCost") ? (dmcUnconverted(b) ? formatMoney(b.dmcFx, dmcCurOf(b)) + " (to be converted by Accounts)" : formatINR(b.cost)) : "Restricted"} to Accounts`);
       saveData();
       renderMain();
       showToast(b.service === 'other' ? "Approved! Pay it under Pay Approved Suppliers." : "Approved! Accounts team can now release payment.");
