@@ -1377,10 +1377,70 @@
       return "₹" + (+val).toLocaleString("en-IN", { maximumFractionDigits: 2 });
     }
 
-    // Robustly parse a receipt amount (handles numbers or strings like "₹50,000").
-    function receiptAmt(r) {
+    /* ===== PAYMENT CURRENCIES =====
+       A client payment can be recorded in another currency. It is NOT counted in
+       any ₹ total until an accountant converts it (enters the INR value credited);
+       until then it is shown separately as "Other currency". */
+    const CURRENCIES = ['INR','USD','AED','EUR','GBP','SAR','QAR','OMR','KWD','BHD','SGD','MYR','THB','AUD','CAD'];
+    function receiptCur(r) {
+      const c = String((r && r.currency) || 'INR').toUpperCase();
+      return CURRENCIES.includes(c) ? c : 'INR';
+    }
+    // The amount as entered, in its own currency (handles numbers or strings like "₹50,000").
+    function receiptOrigAmt(r) {
       const n = parseFloat(String(r && r.amount != null ? r.amount : 0).replace(/[^0-9.]/g, ''));
       return isNaN(n) ? 0 : n;
+    }
+    function isForeignPending(r) { return receiptCur(r) !== 'INR' && !(+r.inrAmount > 0); }
+    // INR value of a receipt: used for every ₹ total, balance and KPI.
+    function receiptAmt(r) {
+      if (receiptCur(r) !== 'INR') return +r.inrAmount > 0 ? +r.inrAmount : 0;
+      return receiptOrigAmt(r);
+    }
+    function formatMoney(amount, cur) {
+      if (!cur || cur === 'INR') return formatINR(amount);
+      return cur + ' ' + (+amount || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    }
+    // { USD: 100, AED: 50 } for payments still waiting for conversion.
+    function foreignPendingTotals(receipts) {
+      const out = {};
+      (receipts || []).forEach(r => { if (isForeignPending(r)) { const c = receiptCur(r); out[c] = (out[c] || 0) + receiptOrigAmt(r); } });
+      return out;
+    }
+    function foreignTotalsHtml(totals, prefix) {
+      const parts = Object.keys(totals).sort().map(c => formatMoney(totals[c], c));
+      if (!parts.length) return '';
+      return `<small style="display:block; margin-top:3px; color:#B45309; font-weight:600;" title="Not included in the ₹ total until Accounts converts it">${prefix || '+ Other currency (not in total):'} ${htmlEscape(parts.join(' · '))}</small>`;
+    }
+    function receiptAmountHtml(r) {
+      const cur = receiptCur(r);
+      if (cur === 'INR') return formatINR(receiptOrigAmt(r));
+      if (+r.inrAmount > 0) return `${htmlEscape(formatMoney(receiptOrigAmt(r), cur))}<br><small style="color:var(--text-muted); font-weight:600;">→ ${formatINR(r.inrAmount)} converted</small>`;
+      return `${htmlEscape(formatMoney(receiptOrigAmt(r), cur))}<br><span class="badge badge-warning" style="font-size:10.5px;">Awaiting INR conversion</span>`;
+    }
+    function canConvertCurrency() { return isAdmin() || can('verify'); }
+
+    // Accountant: enter the INR value received for an other-currency payment.
+    function convertReceiptToINR(fileId, receiptIndex) {
+      if (!requireBooking(fileId) || !canConvertCurrency()) { alert('Only Accounts can convert currency.'); return; }
+      refreshFromStorage();
+      const f = DB.bookings.find(b => b.id === fileId);
+      const r = f && f.receipts[receiptIndex];
+      if (!r || !isForeignPending(r)) { alert('This payment was already converted or changed. Please refresh.'); renderMain(); return; }
+      const cur = receiptCur(r), orig = receiptOrigAmt(r);
+      const input = prompt(`Convert ${formatMoney(orig, cur)} (booking ${f.id}${f.client ? ', ' + f.client : ''}) to INR.\n\nEnter the INR amount actually received (₹):`);
+      if (input === null) return;
+      const inr = parseFloat(String(input).replace(/[^0-9.]/g, ''));
+      if (!(inr > 0)) { alert('Enter a valid INR amount.'); return; }
+      if (!confirm(`Add ${formatINR(inr)} to Total Received for ${formatMoney(orig, cur)}?\n\nRate: 1 ${cur} = ₹${(inr / orig).toFixed(2)}`)) return;
+      r.inrAmount = Math.round(inr * 100) / 100;
+      r.rate = Math.round((inr / orig) * 10000) / 10000;
+      r.convertedBy = currentUser;
+      r.convertedAt = localDate();
+      addLog(currentUser, ROLES[currentRole].label, f.id, "Currency converted", `${formatMoney(orig, cur)} → ${formatINR(r.inrAmount)} (1 ${cur} = ₹${r.rate})`);
+      if (!saveData()) return;
+      renderMain();
+      showToast(formatINR(r.inrAmount) + ' added to Total Received');
     }
 
     // Single source of truth for a booking's payment status (used in list + detail).
@@ -1388,6 +1448,7 @@
       const sell = +f.sell || 0;
       const receipts = f.receipts || [];
       const recTotal = receipts.reduce((a, b) => a + receiptAmt(b), 0);
+      if (recTotal <= 0 && receipts.some(isForeignPending)) return { label: 'Awaiting Conversion', cls: 'badge-brand' };
       if (sell <= 0) {
         if (recTotal > 0) return { label: 'Received ' + formatINR(recTotal), cls: 'badge-brand' };
         return { label: 'Unpaid', cls: 'badge-warning' };
@@ -1650,6 +1711,7 @@
           <div class="stat-card">
             <span>Received</span>
             <b style="color:var(--success);">${formatINR(totalRecv)}</b>
+            ${foreignTotalsHtml(foreignPendingTotals(files.flatMap(f => f.receipts || [])))}
           </div>
           ${(can('seeCost') || can('seeMarkup')) ? `
           <div class="stat-card conf">
@@ -1968,6 +2030,7 @@
             <span>Received (Recorded)</span>
             <b style="color:var(--success);">${formatINR(recTotal)}</b>
             <small style="display:block; color:var(--text-muted); margin-top:2px;">Verified in bank: ${formatINR(recVerified)}</small>
+            ${foreignTotalsHtml(foreignPendingTotals(f.receipts))}
           </div>
           <div class="stat-card">
             <span>Balance to Collect</span>
@@ -2058,6 +2121,7 @@
                 <div class="calc-box" title="Calculated automatically from the payment entries below">
                   <b style="color:var(--success);">${formatINR(recTotal)}</b>
                   <small>Verified in bank: ${formatINR(recVerified)}</small>
+                  ${foreignTotalsHtml(foreignPendingTotals(f.receipts), 'Other currency:')}
                 </div>
               </div>
               <div class="form-group">
@@ -2087,7 +2151,8 @@
                   ${f.receipts.length ? f.receipts.map((r, i) => `
                     <tr>
                       <td>${htmlEscape(r.date)}</td>
-                      <td class="num font-weight-bold" style="color:var(--success);">${formatINR(r.amount)}</td>
+                      <td class="num font-weight-bold" style="color:var(--success);">${receiptAmountHtml(r)}
+                        ${isForeignPending(r) && canConvertCurrency() ? `<br><button class="btn btn-outline btn-sm" style="margin-top:4px;" onclick="convertReceiptToINR('${htmlEscape(f.id)}', ${i})">💱 Convert to INR</button>` : ''}</td>
                       <td>${htmlEscape(r.mode)}</td>
                       <td class="mono">${htmlEscape(r.ref || "—")}</td>
                       <td>${htmlEscape(r.by || "—")}</td>
@@ -2109,7 +2174,12 @@
               <b style="display:block; margin-bottom:8px; font-size:12px; color:var(--brand);">+ Record Client Payment / Advance:</b>
               <div class="form-grid-5">
                 <input type="date" id="new-pay-date" class="form-control" value="${localDate()}">
-                <input type="number" id="new-pay-amt" class="form-control" placeholder="Amount (₹)">
+                <div style="display:flex; gap:6px; min-width:0;">
+                  <input type="number" id="new-pay-amt" class="form-control" placeholder="Amount" style="min-width:0; flex:1;">
+                  <select id="new-pay-cur" class="form-control" title="Currency" style="width:84px; flex:0 0 84px; padding-left:8px; padding-right:4px;">
+                    ${CURRENCIES.map(c => `<option value="${c}">${c}</option>`).join('')}
+                  </select>
+                </div>
                 <select id="new-pay-mode" class="form-control">
                   <option>UPI / GPay</option>
                   <option>Bank Transfer (IMPS/NEFT)</option>
@@ -2722,8 +2792,12 @@
       const mode = modeEl ? modeEl.value : "Cash";
       const ref = refEl ? refEl.value.trim() : "";
       const collectedBy = (byEl ? byEl.value.trim() : "") || currentUser;
-      f.receipts.push({ date, amount: amt, mode, ref, by: collectedBy, verified: can("verify") });
-      addLog(currentUser, ROLES[currentRole].label, f.id, "Client payment added", `${formatINR(amt)} - ${mode}${ref ? (" - " + ref) : ""} (Collected by: ${collectedBy})`);
+      const curEl = document.getElementById("new-pay-cur");
+      const currency = curEl && CURRENCIES.includes(curEl.value) ? curEl.value : 'INR';
+      const rec = { date, amount: amt, mode, ref, by: collectedBy, verified: can("verify") };
+      if (currency !== 'INR') rec.currency = currency;
+      f.receipts.push(rec);
+      addLog(currentUser, ROLES[currentRole].label, f.id, "Client payment added", `${formatMoney(amt, currency)}${currency !== 'INR' ? ' (awaiting INR conversion)' : ''} - ${mode}${ref ? (" - " + ref) : ""} (Collected by: ${collectedBy})`);
       return true;
     }
 
@@ -3016,17 +3090,13 @@
       const mode = modeEl ? modeEl.value : "Cash";
       const ref = refEl ? refEl.value.trim() : "";
       const collectedBy = (byEl ? byEl.value.trim() : "") || currentUser;
+      const curEl = document.getElementById("new-pay-cur");
+      const currency = curEl && CURRENCIES.includes(curEl.value) ? curEl.value : 'INR';
+      const rec = { date, amount: amt, mode, ref, by: collectedBy, verified: can("verify") };
+      if (currency !== 'INR') rec.currency = currency;
+      f.receipts.push(rec);
 
-      f.receipts.push({
-        date,
-        amount: amt,
-        mode,
-        ref,
-        by: collectedBy,
-        verified: can("verify")
-      });
-
-      addLog(currentUser, ROLES[currentRole].label, f.id, "Client payment added", `${formatINR(amt)} - ${mode}${ref ? (" - " + ref) : ""} (Collected by: ${collectedBy})`);
+      addLog(currentUser, ROLES[currentRole].label, f.id, "Client payment added", `${formatMoney(amt, currency)} - ${mode}${ref ? (" - " + ref) : ""} (Collected by: ${collectedBy})`);
       saveData();
       renderMain();
       showToast("Payment entry added!");
@@ -3037,7 +3107,7 @@
       const f = DB.bookings.find(b => b.id === fileId);
       if (f.receipts[receiptIndex]) {
         f.receipts[receiptIndex].verified = true;
-        addLog(currentUser, ROLES[currentRole].label, f.id, "Payment verified in bank", formatINR(f.receipts[receiptIndex].amount));
+        addLog(currentUser, ROLES[currentRole].label, f.id, "Payment verified in bank", formatMoney(receiptOrigAmt(f.receipts[receiptIndex]), receiptCur(f.receipts[receiptIndex])));
         saveData();
         renderMain();
         showToast("Payment verified!");
@@ -3056,6 +3126,8 @@
         });
       });
 
+      const toConvert = [];
+      visibleBookings().forEach(b => (b.receipts || []).forEach((r, idx) => { if (isForeignPending(r)) toConvert.push({ b, r, idx }); }));
       const toPay = visibleBookings().filter(b => b.opsApproved && !b.supplierPaid);
       const costsToApprove = visibleBookings().filter(b => b.service === 'other' && b.submitted && b.cost > 0 && !b.opsApproved && !b.supplierPaid);
 
@@ -3096,7 +3168,7 @@
                       <td><a class="btn-link" onclick="openBookingFile('${htmlEscape(item.b.id)}')">${htmlEscape(item.b.id)}</a></td>
                       <td><strong>${htmlEscape(item.b.client)}</strong></td>
                       <td>${htmlEscape(item.r.date)}</td>
-                      <td class="num font-weight-bold" style="color:var(--success);">${formatINR(item.r.amount)}</td>
+                      <td class="num font-weight-bold" style="color:var(--success);">${receiptAmountHtml(item.r)}</td>
                       <td>${htmlEscape(item.r.mode)}<br><small class="mono text-muted">${htmlEscape(item.r.ref || "—")}</small></td>
                       <td>${htmlEscape(item.r.by)}</td>
                       <td>
@@ -3104,6 +3176,44 @@
                       </td>
                     </tr>
                   `).join("") : '<tr><td colspan="7" style="text-align:center; padding:16px; color:var(--text-muted);">✓ All client payments are verified in the bank.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- CURRENCY CONVERSION -->
+        <div class="sec-card">
+          <div class="sec-head">
+            <div class="sec-title">💱 Convert Other-Currency Payments to INR</div>
+            <span class="badge ${toConvert.length ? "badge-warning" : "badge-success"}">${toConvert.length} Waiting for Conversion</span>
+          </div>
+          <div class="sec-body">
+            <p style="color:var(--text-muted); margin-bottom:12px;">These payments are not in the ₹ totals yet. Click <b>Convert to INR</b> and enter the INR amount received; it then moves into Total Received.</p>
+            ${foreignTotalsHtml(foreignPendingTotals(toConvert.map(x => x.r)), 'Waiting in total:')}
+            <div class="tbl-wrapper" style="margin-top:8px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Booking</th>
+                    <th>Client</th>
+                    <th>Date</th>
+                    <th class="num">Amount</th>
+                    <th>Mode & Reference</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${toConvert.length ? toConvert.map(item => `
+                    <tr>
+                      <td><a class="btn-link" onclick="openBookingFile('${htmlEscape(item.b.id)}')">${htmlEscape(item.b.id)}</a></td>
+                      <td><strong>${htmlEscape(item.b.client)}</strong></td>
+                      <td>${htmlEscape(item.r.date)}</td>
+                      <td class="num font-weight-bold">${htmlEscape(formatMoney(receiptOrigAmt(item.r), receiptCur(item.r)))}</td>
+                      <td>${htmlEscape(item.r.mode)}<br><small class="mono text-muted">${htmlEscape(item.r.ref || "—")}</small></td>
+                      <td>${canConvertCurrency() ? `<button class="btn btn-primary btn-sm" onclick="convertReceiptToINR('${htmlEscape(item.b.id)}', ${item.idx})">💱 Convert to INR</button>` : '<span class="text-muted">Accounts only</span>'}</td>
+                    </tr>
+                  `).join("") : '<tr><td colspan="6" style="text-align:center; padding:16px; color:var(--text-muted);">✓ No other-currency payments waiting.</td></tr>'}
                 </tbody>
               </table>
             </div>
@@ -3371,14 +3481,14 @@
       visibleBookings().forEach(b => {
         // Client inflows
         b.receipts.forEach(r => {
-          if (r.verified) {
-            cashIn += +r.amount;
+          if (r.verified && receiptAmt(r) > 0) {
+            cashIn += receiptAmt(r);
             transactions.push({
               date: r.date,
               type: "in",
               booking: b.id,
               party: b.client,
-              amount: +r.amount,
+              amount: receiptAmt(r),
               mode: r.mode,
               ref: r.ref,
               status: "Verified Inflow"
@@ -3815,13 +3925,13 @@
       const data = [];
       visibleBookings().forEach(b => {
         b.receipts.forEach(r => {
-          if (r.verified) {
+          if (r.verified && receiptAmt(r) > 0) {
             data.push({
               "Date": r.date,
-              "Type": "Money In (Receipt)",
+              "Type": "Money In (Receipt)" + (receiptCur(r) !== 'INR' ? " (" + formatMoney(receiptOrigAmt(r), receiptCur(r)) + " converted)" : ""),
               "Booking ID": b.id,
               "Party": b.client,
-              "Amount": r.amount,
+              "Amount": receiptAmt(r),
               "Mode": r.mode,
               "Ref": r.ref
             });
