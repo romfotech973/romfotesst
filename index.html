@@ -1467,8 +1467,54 @@
       return out;
     }
 
+    /* Conversion window: the accountant enters the value of 1 unit of the
+       currency in ₹ (e.g. 1 MYR = 22.14) and the INR total is calculated
+       (100 MYR × 22.14 = ₹2,214). Resolves to the rate, or null if cancelled. */
+    function askConversionRate(title, orig, cur) {
+      return new Promise(resolve => {
+        const wrap = document.createElement('div');
+        wrap.id = 'fx-rate-modal';
+        wrap.setAttribute('role', 'dialog'); wrap.setAttribute('aria-modal', 'true');
+        wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.5); z-index:420; display:flex; align-items:center; justify-content:center; padding:16px;';
+        wrap.innerHTML = `
+          <form style="background:#fff; border-radius:14px; max-width:420px; width:100%; padding:22px; box-shadow:0 20px 60px rgba(0,0,0,0.3);">
+            <b style="display:block; font-size:16px; margin-bottom:4px;">💱 Convert to INR</b>
+            <p style="font-size:13px; color:#475569; margin:0 0 14px;">${htmlEscape(title)}</p>
+            <div style="background:#F8FAFC; border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:12px;">
+              <small style="color:#64748B;">Amount</small>
+              <b style="display:block; font-size:18px;">${htmlEscape(formatMoney(orig, cur))}</b>
+            </div>
+            <label for="fx-rate-input" style="font-weight:700; font-size:13px;">Value of 1 ${htmlEscape(cur)} in ₹ *</label>
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0 12px;">
+              <span style="white-space:nowrap; font-weight:600;">1 ${htmlEscape(cur)} = ₹</span>
+              <input id="fx-rate-input" type="number" class="form-control" min="0" step="0.0001" placeholder="e.g. 22.14" required>
+            </div>
+            <div id="fx-rate-result" style="background:#ECFDF5; border:1px solid #A7F3D0; border-radius:10px; padding:12px; font-size:14px; color:#065F46; min-height:22px;">Enter the rate to see the INR total.</div>
+            <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+              <button type="button" class="btn btn-outline" id="fx-rate-cancel">Cancel</button>
+              <button type="submit" class="btn btn-primary" id="fx-rate-ok" disabled>Convert &amp; add</button>
+            </div>
+          </form>`;
+        document.body.appendChild(wrap);
+        const input = wrap.querySelector('#fx-rate-input'), out = wrap.querySelector('#fx-rate-result'), ok = wrap.querySelector('#fx-rate-ok');
+        const done = v => { wrap.remove(); resolve(v); };
+        input.addEventListener('input', () => {
+          const rate = parseFloat(input.value);
+          if (rate > 0) {
+            const inr = Math.round(orig * rate * 100) / 100;
+            out.innerHTML = `${htmlEscape(formatMoney(orig, cur))} × ${htmlEscape(String(rate))} = <b style="font-size:17px;">${formatINR(inr)}</b>`;
+            ok.disabled = false;
+          } else { out.textContent = 'Enter the rate to see the INR total.'; ok.disabled = true; }
+        });
+        wrap.querySelector('#fx-rate-cancel').onclick = () => done(null);
+        wrap.addEventListener('keydown', e => { if (e.key === 'Escape') done(null); });
+        wrap.querySelector('form').onsubmit = e => { e.preventDefault(); const rate = parseFloat(input.value); if (rate > 0) done(rate); };
+        setTimeout(() => input.focus(), 0);
+      });
+    }
+
     // Accountant: convert a foreign client price or DMC net rate to INR.
-    function convertPriceToINR(fileId, kind) {
+    async function convertPriceToINR(fileId, kind) {
       if (!requireBooking(fileId) || !canConvertCurrency()) { alert('Only Accounts can convert currency.'); return; }
       if (__bookingDirty && currentEditingFileId === fileId) { alert('Save or discard your changes to this booking first.'); return; }
       refreshFromStorage();
@@ -1479,17 +1525,16 @@
       if (!pending) { alert('This amount was already converted or changed. Please refresh.'); renderMain(); return; }
       const cur = isPrice ? priceCur(f) : dmcCurOf(f), orig = isPrice ? +f.sellFx : +f.dmcFx;
       const what = isPrice ? 'Client price' : 'DMC net rate';
-      const input = prompt(`${what} of booking ${f.id}${f.client ? ' (' + f.client + ')' : ''}: ${formatMoney(orig, cur)}.
-
-Enter the INR value (₹):`);
-      if (input === null) return;
-      const inr = parseFloat(String(input).replace(/[^0-9.]/g, ''));
-      if (!(inr > 0)) { alert('Enter a valid INR amount.'); return; }
-      const rate = Math.round((inr / orig) * 10000) / 10000;
-      if (!confirm(`Set ${what} to ${formatINR(inr)} for ${formatMoney(orig, cur)}?
-
-Rate: 1 ${cur} = ₹${rate}`)) return;
-      const value = Math.round(inr * 100) / 100;
+      const rate = await askConversionRate(`${what} of booking ${f.id}${f.client ? ' (' + f.client + ')' : ''}`, orig, cur);
+      if (rate === null) return;
+      const value = Math.round(orig * rate * 100) / 100;
+      // Re-check: the booking may have changed while the window was open.
+      refreshFromStorage();
+      const fresh = DB.bookings.find(b => b.id === fileId);
+      if (!fresh || !(isPrice ? pricePending(fresh) : dmcPending(fresh)) || (isPrice ? +fresh.sellFx : +fresh.dmcFx) !== orig) { alert('This amount was changed meanwhile. Please try again.'); renderMain(); return; }
+      return finishPriceConversion(fresh, isPrice, what, orig, cur, rate, value);
+    }
+    function finishPriceConversion(f, isPrice, what, orig, cur, rate, value) {
       if (isPrice) {
         f.sellInr = value; f.sellRate = rate;
         f.sell = priceBaseInr(f) + (f.service === 'other' && f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
@@ -1503,21 +1548,25 @@ Rate: 1 ${cur} = ₹${rate}`)) return;
       showToast(what + ' converted to ' + formatINR(value));
     }
 
-    // Accountant: enter the INR value received for an other-currency payment.
-    function convertReceiptToINR(fileId, receiptIndex) {
+    // Accountant: enter the rate for 1 unit; the INR value moves into Total Received.
+    async function convertReceiptToINR(fileId, receiptIndex) {
       if (!requireBooking(fileId) || !canConvertCurrency()) { alert('Only Accounts can convert currency.'); return; }
       refreshFromStorage();
       const f = DB.bookings.find(b => b.id === fileId);
       const r = f && f.receipts[receiptIndex];
       if (!r || !isForeignPending(r)) { alert('This payment was already converted or changed. Please refresh.'); renderMain(); return; }
       const cur = receiptCur(r), orig = receiptOrigAmt(r);
-      const input = prompt(`Convert ${formatMoney(orig, cur)} (booking ${f.id}${f.client ? ', ' + f.client : ''}) to INR.\n\nEnter the INR amount actually received (₹):`);
-      if (input === null) return;
-      const inr = parseFloat(String(input).replace(/[^0-9.]/g, ''));
-      if (!(inr > 0)) { alert('Enter a valid INR amount.'); return; }
-      if (!confirm(`Add ${formatINR(inr)} to Total Received for ${formatMoney(orig, cur)}?\n\nRate: 1 ${cur} = ₹${(inr / orig).toFixed(2)}`)) return;
-      r.inrAmount = Math.round(inr * 100) / 100;
-      r.rate = Math.round((inr / orig) * 10000) / 10000;
+      const rate = await askConversionRate(`Client payment on booking ${f.id}${f.client ? ' (' + f.client + ')' : ''}`, orig, cur);
+      if (rate === null) return;
+      refreshFromStorage();
+      const f2 = DB.bookings.find(b => b.id === fileId);
+      const r2 = f2 && f2.receipts[receiptIndex];
+      if (!r2 || !isForeignPending(r2) || receiptOrigAmt(r2) !== orig || receiptCur(r2) !== cur) { alert('This payment was changed meanwhile. Please try again.'); renderMain(); return; }
+      r2.inrAmount = Math.round(orig * rate * 100) / 100;
+      r2.rate = rate;
+      return finishReceiptConversion(f2, r2, orig, cur);
+    }
+    function finishReceiptConversion(f, r, orig, cur) {
       r.convertedBy = currentUser;
       r.convertedAt = localDate();
       addLog(currentUser, ROLES[currentRole].label, f.id, "Currency converted", `${formatMoney(orig, cur)} → ${formatINR(r.inrAmount)} (1 ${cur} = ₹${r.rate})`);
@@ -3322,7 +3371,7 @@ Rate: 1 ${cur} = ₹${rate}`)) return;
             <span class="badge ${(toConvert.length + pricesToConvert.length) ? "badge-warning" : "badge-success"}">${toConvert.length + pricesToConvert.length} Waiting for Conversion</span>
           </div>
           <div class="sec-body">
-            <p style="color:var(--text-muted); margin-bottom:12px;">These payments are not in the ₹ totals yet. Click <b>Convert to INR</b> and enter the INR amount received; it then moves into Total Received.</p>
+            <p style="color:var(--text-muted); margin-bottom:12px;">These payments are not in the ₹ totals yet. Click <b>Convert to INR</b>, enter the value of 1 unit in ₹ (e.g. 1 MYR = ₹22.14) and the INR total is calculated; it then moves into Total Received.</p>
             ${foreignTotalsHtml(foreignPendingTotals(toConvert.map(x => x.r)), 'Waiting in total:')}
             <div class="tbl-wrapper" style="margin-top:8px;">
               <table>
