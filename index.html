@@ -1464,6 +1464,14 @@
       if (+f.sellInr > 0) return `${formatINR(f.sell)}<small style="display:block; color:var(--text-muted); font-weight:600;">${htmlEscape(formatMoney(f.sellFx, cur))} @ ₹${htmlEscape(f.sellRate || '')}</small>`;
       return `${htmlEscape(formatMoney(f.sellFx, cur))}${extra > 0 ? ' + ' + formatINR(extra) : ''}<span class="badge badge-warning" style="display:inline-block; margin-top:3px; font-size:10.5px;">Awaiting INR conversion</span>`;
     }
+    // DMC net rate for the list: tour packages with a DMC; ₹ or the foreign amount with its ₹ value.
+    function dmcNetHtml(f) {
+      if (f.service !== 'tour' || !f.salesKnows) return '<span class="text-muted">—</span>';
+      const cur = dmcCurOf(f);
+      if (cur === 'INR') return formatINR(f.dmcNet);
+      if (+f.dmcInr > 0) return `${htmlEscape(formatMoney(f.dmcFx, cur))}<small style="display:block; color:var(--text-muted); font-weight:600;">= ${formatINR(f.dmcInr)}</small>`;
+      return `${htmlEscape(formatMoney(f.dmcFx, cur))}<span class="badge badge-warning" style="display:inline-block; margin-top:3px; font-size:10.5px;">Awaiting ₹</span>`;
+    }
     function sumByCur(items) {
       const out = {};
       items.forEach(([c, a]) => { if (c && a > 0) out[c] = (out[c] || 0) + a; });
@@ -1826,19 +1834,24 @@
        Services (Package / Ticket / Visa / Other) and one "From" date.
        The KPI cards, the table, search and Excel/PDF exports all use the filtered list. */
     const FILTER_SERVICES = [['tour', 'Package'], ['flight', 'Ticket'], ['visa', 'Visa'], ['other', 'Other Service']];
-    let BOOKING_FILTER = { services: [], by: 'travel', from: '' };
+    let BOOKING_FILTER = { services: [], pay: 'all', from: '', to: '' };
     let BOOKING_FILTER_OPEN = false;
     let LIST_TAB_SERVICE = 'all';
     function bookingTravelDate(b) { return b.start || b.depart || b.appt || b.date || b.checkin || ''; }
     function bookingCreatedDate(b) { return b.createdAt ? String(b.createdAt).slice(0, 10) : ''; }
+    // Pending amount: 'pending' = balance still to collect, 'paid' = nothing left to collect.
     function applyBookingFilter(files) {
       const F = BOOKING_FILTER;
       return files.filter(b => {
         if (LIST_TAB_SERVICE === 'all' && F.services.length && !F.services.includes(b.service)) return false;
-        if (F.from) {
-          const d = F.by === 'booked' ? bookingCreatedDate(b) : bookingTravelDate(b);
-          if (!d || d < F.from) return false;
+        if (F.from || F.to) {
+          const d = bookingTravelDate(b);
+          if (!d) return false;
+          if (F.from && d < F.from) return false;
+          if (F.to && d > F.to) return false;
         }
+        if (F.pay === 'pending' && !balanceInfo(b).due) return false;
+        if (F.pay === 'paid' && balanceInfo(b).due) return false;
         return true;
       });
     }
@@ -1849,7 +1862,7 @@
     }
     function bookingFilterCount() {
       const F = BOOKING_FILTER;
-      return (LIST_TAB_SERVICE === 'all' && F.services.length ? 1 : 0) + (F.from ? 1 : 0);
+      return (LIST_TAB_SERVICE === 'all' && F.services.length ? 1 : 0) + (F.from || F.to ? 1 : 0) + (F.pay !== 'all' ? 1 : 0);
     }
     function bookingFilterActive() { return bookingFilterCount() > 0; }
     function toggleFilterService(svc, on) {
@@ -1860,7 +1873,7 @@
     }
     function setBookingFilter(key, value) { BOOKING_FILTER[key] = value; renderMain(); }
     function clearBookingFilter() {
-      BOOKING_FILTER = { services: [], by: BOOKING_FILTER.by, from: '' };
+      BOOKING_FILTER = { services: [], pay: 'all', from: '', to: '' };
       renderMain();
     }
     function toggleBookingFilterPanel(ev) {
@@ -1879,7 +1892,6 @@
     });
     function bookingFilterButtonHtml(filterService) {
       const F = BOOKING_FILTER, n = bookingFilterCount();
-      const opt = (v, label) => `<option value="${v}" ${F.by === v ? 'selected' : ''}>${label}</option>`;
       return `
         <div style="position:relative; display:inline-block;">
           <button type="button" id="booking-filter-btn" class="btn ${n ? 'btn-primary' : 'btn-outline'}" title="Filter bookings" aria-haspopup="true" aria-expanded="${BOOKING_FILTER_OPEN}" onclick="toggleBookingFilterPanel(event)" style="display:flex; align-items:center; gap:6px;">
@@ -1894,12 +1906,17 @@
                 <input type="checkbox" class="flt-svc" value="${v}" ${F.services.includes(v) ? 'checked' : ''} onchange="toggleFilterService('${v}', this.checked)"> ${label}
               </label>`).join('')}
             <small style="display:block; color:var(--text-muted); margin:2px 0 12px;">Nothing ticked = all services</small>` : ''}
-            <b style="display:block; font-size:12.5px; margin-bottom:6px; color:var(--brand);">From date</b>
-            <input type="date" id="flt-from" class="form-control" value="${htmlEscape(F.from)}" onchange="setBookingFilter('from', this.value)">
-            <select id="flt-by" class="form-control" style="margin-top:8px; font-size:12.5px;" onchange="setBookingFilter('by', this.value)" title="Which date to filter on">
-              ${opt('travel', 'Travel / service date')}${opt('booked', 'Booking date')}
+            <b style="display:block; font-size:12.5px; margin-bottom:6px; color:var(--brand);">Travel date</b>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <label style="font-size:12px; color:var(--text-muted);">From<input type="date" id="flt-from" class="form-control" min="1900-01-01" max="9999-12-31" value="${htmlEscape(F.from)}" onchange="setBookingFilter('from', this.value)"></label>
+              <label style="font-size:12px; color:var(--text-muted);">To<input type="date" id="flt-to" class="form-control" min="1900-01-01" max="9999-12-31" value="${htmlEscape(F.to)}" onchange="setBookingFilter('to', this.value)"></label>
+            </div>
+            <b style="display:block; font-size:12.5px; margin:12px 0 6px; color:var(--brand);">Pending amount</b>
+            <select id="flt-pay" class="form-control" onchange="setBookingFilter('pay', this.value)">
+              <option value="all" ${F.pay === 'all' ? 'selected' : ''}>All bookings</option>
+              <option value="pending" ${F.pay === 'pending' ? 'selected' : ''}>Pending balance (still to collect)</option>
+              <option value="paid" ${F.pay === 'paid' ? 'selected' : ''}>Fully paid</option>
             </select>
-            <small style="display:block; color:var(--text-muted); margin-top:6px;">Shows bookings on or after this date.</small>
             ${n ? '<button type="button" class="btn btn-outline btn-sm" style="width:100%; margin-top:12px;" onclick="clearBookingFilter()">✕ Clear filter</button>' : ''}
           </div>
         </div>`;
@@ -1908,7 +1925,9 @@
       if (!bookingFilterActive()) return '';
       const F = BOOKING_FILTER, parts = [];
       if (LIST_TAB_SERVICE === 'all' && F.services.length) parts.push(F.services.map(s => (FILTER_SERVICES.find(x => x[0] === s) || [s, s])[1]).join(', '));
-      if (F.from) parts.push((F.by === 'booked' ? 'Booked' : 'Travel') + ' from ' + F.from.split('-').reverse().join('-'));
+      const dmy = d => d.split('-').reverse().join('-');
+      if (F.from || F.to) parts.push('Travel ' + (F.from ? 'from ' + dmy(F.from) : '') + (F.from && F.to ? ' ' : '') + (F.to ? 'to ' + dmy(F.to) : ''));
+      if (F.pay !== 'all') parts.push(F.pay === 'pending' ? 'Pending balance' : 'Fully paid');
       return `<div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:-4px 0 12px; font-size:12.5px; color:var(--text-muted);">
         <span class="badge badge-brand">Filter: ${htmlEscape(parts.join(' · '))}</span>
         <span>Showing <b>${shown}</b> of ${total} bookings</span>
@@ -1987,7 +2006,8 @@
                 <th>Client Name & Contact</th>
                 <th>Service & Destination</th>
                 <th>Travel Date</th>
-                <th class="num">Client Price</th>
+                <th class="num">Total Price to Client</th>
+                ${can('seeCost') ? '<th class="num">DMC Net Rate</th>' : ''}
                 <th class="num">Received</th>
                 <th class="num">Balance</th>
                 ${(can('seeCost') || can('seeMarkup')) ? '<th class="num" style="color:var(--conf);">Cost / Markup</th>' : ''}
@@ -2005,7 +2025,7 @@
 
     function renderBookingsTableRows(files) {
       if (!files.length) {
-        return `<tr><td colspan="10" style="text-align:center; padding:30px; color:var(--text-muted);">No booking records found. Click "+ New Booking" to create one.</td></tr>`;
+        return `<tr><td colspan="12" style="text-align:center; padding:30px; color:var(--text-muted);">No booking records found. Click "+ New Booking" to create one.</td></tr>`;
       }
       return files.map(f => {
         const rec = (f.receipts || []).reduce((a, b) => a + receiptAmt(b), 0);
@@ -2033,6 +2053,7 @@
             <td>${htmlEscape(f.dest || f.country || (f.from ? f.from + " ➔ " + f.to : "—"))}</td>
             <td>${htmlEscape(f.start || f.depart || f.appt || "—")}</td>
             <td class="num"><strong>${priceHtml(f)}</strong></td>
+            ${can('seeCost') ? `<td class="num">${dmcNetHtml(f)}</td>` : ''}
             <td class="num" style="color:var(--success); font-weight:600;">${formatINR(rec)}</td>
             <td class="num" style="color:${bi.due ? "var(--warning)" : "var(--text-muted)"}; font-weight:600;">${bi.html}</td>
             ${(can('seeCost') || can('seeMarkup')) ? `
