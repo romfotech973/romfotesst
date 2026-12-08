@@ -1822,11 +1822,73 @@
     /* ========================================================
        PAGE 1: BOOKINGS LIST (WITH METRICS & EXCEL/PDF EXPORTS)
        ======================================================== */
-    function renderBookingsListPage(container, filterService = "all") {
+    /* ===== BOOKING LIST FILTERS (service + date range) =====
+       The KPI cards, the table, search and Excel/PDF exports all use the filtered list. */
+    let BOOKING_FILTER = { service: 'all', by: 'travel', from: '', to: '' };
+    let LIST_TAB_SERVICE = 'all';
+    function bookingTravelDate(b) { return b.start || b.depart || b.appt || b.date || b.checkin || ''; }
+    function bookingCreatedDate(b) { return b.createdAt ? String(b.createdAt).slice(0, 10) : ''; }
+    function applyBookingFilter(files) {
+      const F = BOOKING_FILTER;
+      return files.filter(b => {
+        if (F.service !== 'all' && b.service !== F.service) return false;
+        if (F.from || F.to) {
+          const d = F.by === 'booked' ? bookingCreatedDate(b) : bookingTravelDate(b);
+          if (!d) return false;
+          if (F.from && d < F.from) return false;
+          if (F.to && d > F.to) return false;
+        }
+        return true;
+      });
+    }
+    function listedBookings() {
       let files = visibleBookings();
-      if (filterService !== "all") {
-        files = files.filter(f => f.service === filterService);
+      if (LIST_TAB_SERVICE !== 'all') files = files.filter(f => f.service === LIST_TAB_SERVICE);
+      return applyBookingFilter(files);
+    }
+    function bookingFilterActive() {
+      const F = BOOKING_FILTER;
+      return (LIST_TAB_SERVICE === 'all' && F.service !== 'all') || !!F.from || !!F.to;
+    }
+    function setBookingFilter(key, value) {
+      BOOKING_FILTER[key] = value;
+      if (BOOKING_FILTER.from && BOOKING_FILTER.to && BOOKING_FILTER.from > BOOKING_FILTER.to) {
+        alert('The "From" date is after the "To" date. Please check the dates.');
       }
+      renderMain();
+    }
+    function clearBookingFilter() {
+      BOOKING_FILTER = { service: 'all', by: BOOKING_FILTER.by, from: '', to: '' };
+      renderMain();
+    }
+    function bookingFilterBarHtml(filterService, shown, total) {
+      const F = BOOKING_FILTER;
+      const opt = (v, label, cur) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${label}</option>`;
+      return `
+        <div class="booking-filter-bar" style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; background:#fff; border:1px solid var(--border); border-radius:var(--radius-sm); padding:12px 14px; margin-bottom:14px;">
+          <b style="align-self:center; color:var(--brand); margin-right:4px;">🔎 Filter</b>
+          ${filterService === 'all' ? `
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; font-weight:600;">Service
+            <select id="flt-service" class="form-control" style="min-width:170px;" onchange="setBookingFilter('service', this.value)">
+              ${opt('all', 'All services', F.service)}${opt('tour', 'Tour Package', F.service)}${opt('flight', 'Flight Ticket', F.service)}${opt('visa', 'Visa', F.service)}${opt('other', 'Other Service', F.service)}${opt('hotel', 'Hotel', F.service)}
+            </select></label>` : ''}
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; font-weight:600;">Date type
+            <select id="flt-by" class="form-control" style="min-width:170px;" onchange="setBookingFilter('by', this.value)">
+              ${opt('travel', 'Travel / service date', F.by)}${opt('booked', 'Booking date', F.by)}
+            </select></label>
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; font-weight:600;">From
+            <input type="date" id="flt-from" class="form-control" value="${htmlEscape(F.from)}" onchange="setBookingFilter('from', this.value)"></label>
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; font-weight:600;">To
+            <input type="date" id="flt-to" class="form-control" value="${htmlEscape(F.to)}" onchange="setBookingFilter('to', this.value)"></label>
+          ${bookingFilterActive() ? '<button type="button" class="btn btn-outline btn-sm" style="align-self:flex-end; margin-bottom:4px;" onclick="clearBookingFilter()">✕ Clear filter</button>' : ''}
+          <span style="margin-left:auto; align-self:center; font-size:12.5px; color:var(--text-muted);">Showing <b>${shown}</b> of ${total} bookings${F.by === 'booked' && (F.from || F.to) ? ' · bookings saved before 8 Dec 2026 have no booking date' : ''}</span>
+        </div>`;
+    }
+
+    function renderBookingsListPage(container, filterService = "all") {
+      LIST_TAB_SERVICE = filterService;
+      const totalInTab = (filterService === "all" ? visibleBookings() : visibleBookings().filter(f => f.service === filterService)).length;
+      let files = listedBookings();
 
       // Metrics calculation
       const totalSold = files.reduce((acc, f) => acc + (+f.sell || 0), 0);
@@ -1872,6 +1934,7 @@
       if (filterService === "visa") headerTitle = "Visa Consultancy Files";
 
       container.innerHTML = `
+        ${bookingFilterBarHtml(filterService, files.length, totalInTab)}
         ${statsHtml}
         <div class="actionbar">
           <div class="actionbar-title">
@@ -1986,7 +2049,7 @@
 
     function filterBookingsTable(query) {
       const q = query.toLowerCase();
-      const filtered = visibleBookings().filter(b => 
+      const filtered = listedBookings().filter(b => 
         b.id.toLowerCase().includes(q) ||
         (b.client && b.client.toLowerCase().includes(q)) ||
         (b.mobile && b.mobile.includes(q)) ||
@@ -3011,7 +3074,7 @@
       const missing = validateBooking(check);
       if (f.submitted && missing.some(item => !validateBooking(f).includes(item))) { alert('Please correct: '+missing.join(', ')); return {ok:false}; }
       saveFormValuesToRecord(f);
-      if (isNew) { PENDING_NEW_BOOKING = null; currentEditingFileId = f.id; } // saved from now on
+      if (isNew) { PENDING_NEW_BOOKING = null; currentEditingFileId = f.id; if (!f.createdAt) f.createdAt = localDate(); } // saved from now on
       const paid = commitPendingPayment(f);
       const wasSubmitted = !!f.submitted;
       let submitted = false;
@@ -4071,7 +4134,7 @@
         alert("Export tool loading... please try again in a moment.");
         return;
       }
-      const data = visibleBookings().map(b => ({
+      const data = listedBookings().map(b => ({
         "Booking ID": b.id,
         "Client Name": b.client,
         "Mobile": b.mobile,
@@ -4108,7 +4171,7 @@
       doc.text(`Generated on ${new Date().toLocaleDateString("en-IN")} by ${currentUser}`, 14, 25);
 
       const headers = [["ID", "Client", "Mobile", "Service", "Trip", "Price", "Cost", "Markup", "Status"]];
-      const rows = visibleBookings().map(b => [
+      const rows = listedBookings().map(b => [
         b.id,
         b.client,
         b.mobile,
