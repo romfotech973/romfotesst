@@ -987,7 +987,7 @@
           <span id="nav-user-name">Arjun (Sales)</span>
         </div>
         <div style="position:relative;">
-          <button id="flight-bell-btn" class="btn btn-outline btn-sm" hidden onclick="toggleFlightBell(event)" title="Flight requests from colleagues">🔔 Flights <span id="flight-bell-count" class="badge badge-danger"></span></button>
+          <button id="flight-bell-btn" class="btn btn-outline btn-sm" hidden onclick="toggleFlightBell(event)" title="Flight requests from colleagues">🔔 <span id="flight-bell-count" class="badge badge-danger"></span></button>
           <div id="flight-bell-panel" style="display:none; position:absolute; right:0; top:calc(100% + 6px); z-index:200; width:340px; background:#fff; border:1px solid var(--border); border-radius:12px; box-shadow:0 12px 32px rgba(15,23,42,0.18); padding:12px; text-align:left;"></div>
         </div>
         <button class="btn btn-outline btn-sm" onclick="manualSync()" title="Reload latest data from other sessions">🔄 Sync</button>
@@ -1933,17 +1933,24 @@
         <button type="button" class="btn btn-outline btn-sm" onclick="clearBookingFilter()">✕ Clear</button></div>`;
     }
 
+    // A referred record's price is already inside its package total. When the package is in the same list,
+    // the referred record is not counted again in sales amounts.
+    function moneyRecords(list) {
+      const ids = new Set(list.map(f => f.id));
+      return list.filter(f => !(f.parentId && ids.has(f.parentId)));
+    }
     function renderBookingsListPage(container, filterService = "all") {
       LIST_TAB_SERVICE = filterService;
       const totalInTab = (filterService === "all" ? visibleBookings() : visibleBookings().filter(f => f.service === filterService)).length;
       let files = listedBookings();
 
       // Metrics calculation
-      const totalSold = files.reduce((acc, f) => acc + (+f.sell || 0), 0);
-      const totalRecv = files.reduce((acc, f) => acc + (f.receipts || []).reduce((racc, r) => racc + receiptAmt(r), 0), 0);
-      const toCollect = files.reduce((acc, f) => acc + balanceInfo(f).inr, 0);
-      const soldForeign = sumByCur(files.filter(pricePending).map(f => [priceCur(f), +f.sellFx]));
-      const dueForeign = sumByCur(files.filter(pricePending).map(f => { const bi = balanceInfo(f); return [bi.cur, bi.fx]; }));
+      const money = moneyRecords(files);
+      const totalSold = money.reduce((acc, f) => acc + (+f.sell || 0), 0);
+      const totalRecv = money.reduce((acc, f) => acc + (f.receipts || []).reduce((racc, r) => racc + receiptAmt(r), 0), 0);
+      const toCollect = money.reduce((acc, f) => acc + balanceInfo(f).inr, 0);
+      const soldForeign = sumByCur(money.filter(pricePending).map(f => [priceCur(f), +f.sellFx]));
+      const dueForeign = sumByCur(money.filter(pricePending).map(f => { const bi = balanceInfo(f); return [bi.cur, bi.fx]; }));
       const totalCost = files.reduce((acc, f) => acc + (+f.cost || 0), 0);
       const totalMarkup = totalSold - totalCost;
 
@@ -1951,7 +1958,7 @@
         <div class="stats-row">
           <div class="stat-card">
             <span>Active Bookings</span>
-            <b>${files.length}</b>
+            <b>${money.length}</b>
           </div>
           <div class="stat-card">
             <span>Total Sold</span>
@@ -2030,6 +2037,7 @@
         const rec = (f.receipts || []).reduce((a, b) => a + receiptAmt(b), 0);
         const bi = balanceInfo(f);
         const mk = (+f.sell || 0) - (+f.cost || 0);
+        const inPkg = !!f.parentId && files.some(p => p.id === f.parentId);
 
         let svcLabel = "Tour";
         if (f.service === "flight") svcLabel = "Flight (" + (f.fareType || "portal").toUpperCase() + ")";
@@ -2053,10 +2061,10 @@
             <td><strong>${htmlEscape(f.client)}</strong><br><small class="mono text-muted">${htmlEscape(f.mobile)}</small></td>
             <td>${htmlEscape(f.dest || f.country || (f.from ? f.from + " ➔ " + f.to : "—"))}</td>
             <td>${htmlEscape(f.start || f.depart || f.appt || "—")}</td>
-            <td class="num"><strong>${priceHtml(f)}</strong></td>
+            <td class="num"><strong>${inPkg ? '<small class="text-muted">in package</small>' : priceHtml(f)}</strong></td>
             ${can('seeCost') ? `<td class="num">${dmcNetHtml(f)}</td>` : ''}
-            <td class="num" style="color:var(--success); font-weight:600;">${formatINR(rec)}</td>
-            <td class="num" style="color:${bi.due ? "var(--warning)" : "var(--text-muted)"}; font-weight:600;">${bi.html}</td>
+            <td class="num" style="color:var(--success); font-weight:600;">${inPkg ? '—' : formatINR(rec)}</td>
+            <td class="num" style="color:${bi.due ? "var(--warning)" : "var(--text-muted)"}; font-weight:600;">${inPkg ? '—' : bi.html}</td>
             ${(can('seeCost') || can('seeMarkup')) ? `
             <td class="num" style="color:var(--conf); font-weight:700;">
               ${can("seeCost") ? formatINR(f.cost) : "Restricted"}<br><small style="color:var(--conf);">${can("seeMarkup") ? formatINR(mk) + " mk" : ""}</small>
@@ -4141,7 +4149,7 @@
     function renderProfitMarkupPage(container) {
       if (!requirePermission('seeMarkup')) return;
       const submittedFiles = visibleBookings().filter(b => b.submitted);
-      const totalSold = submittedFiles.reduce((acc, f) => acc + (+f.sell || 0), 0);
+      const totalSold = moneyRecords(submittedFiles).reduce((acc, f) => acc + (+f.sell || 0), 0);
       const totalCost = submittedFiles.reduce((acc, f) => acc + (+f.cost || 0), 0);
       const totalMarkup = totalSold - totalCost;
       const avgMarkupPct = totalSold > 0 ? ((totalMarkup / totalSold) * 100).toFixed(1) : "0.0";
