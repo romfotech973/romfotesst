@@ -986,6 +986,10 @@
           <div class="user-avatar" id="avatar-circle">A</div>
           <span id="nav-user-name">Arjun (Sales)</span>
         </div>
+        <div style="position:relative;">
+          <button id="flight-bell-btn" class="btn btn-outline btn-sm" hidden onclick="toggleFlightBell(event)" title="Flight requests from colleagues">🔔 Flights <span id="flight-bell-count" class="badge badge-danger"></span></button>
+          <div id="flight-bell-panel" style="display:none; position:absolute; right:0; top:calc(100% + 6px); z-index:200; width:340px; background:#fff; border:1px solid var(--border); border-radius:12px; box-shadow:0 12px 32px rgba(15,23,42,0.18); padding:12px; text-align:left;"></div>
+        </div>
         <button class="btn btn-outline btn-sm" onclick="manualSync()" title="Reload latest data from other sessions">🔄 Sync</button>
         <button class="btn btn-outline btn-sm" onclick="openMyAccount()" title="Change your name, username or password">👤 My Account</button>
         <button class="btn btn-outline btn-sm" onclick="handleLogout()">Logout</button>
@@ -2034,7 +2038,9 @@
         if (f.service === "other") svcLabel = "Other";
 
         let stBadge;
-        if (!f.submitted) {
+        if (f.parentId) {
+          stBadge = '<span class="badge badge-brand">Part of ' + htmlEscape(f.parentId) + '</span>';
+        } else if (!f.submitted) {
           stBadge = '<span class="badge badge-warning">Draft</span>';
         } else {
           const ps = getPaymentStatus(f);
@@ -2076,6 +2082,7 @@
       refreshFromStorage();
       const f = DB.bookings.find(b => b.id === id);
       if (!canDeleteBooking(f)) { alert('You can delete only your own bookings. Ask an administrator to delete this one.'); return; }
+      if (linkedFlightsOf(f).length) { alert('This package has flights added to it. Delete those flights first.'); return; }
       const rec = (f.receipts || []).reduce((a, r) => a + receiptAmt(r), 0);
       const who = f.client ? ' (' + f.client + ')' : '';
       const ok = await dangerConfirm({
@@ -2088,6 +2095,13 @@
       if (!ok) return;
       refreshFromStorage();
       DB.bookings = DB.bookings.filter(b => b.id !== id);
+      if (f.parentId) {
+        const p = DB.bookings.find(b => b.id === f.parentId);
+        if (p) {
+          (p.flightRequests || []).forEach(r => { if (r.id === f.requestId) { r.status = 'waiting'; r.flightId = null; } });
+          refreshPackageTotals(p);
+        }
+      }
       addLog(currentUser, ROLES[currentRole].label, id, "Booking deleted", [(f.service || '').toUpperCase(), f.client, formatINR(+f.sell || 0)].filter(Boolean).join(' · '));
       if (!saveData()) return;
       renderMain();
@@ -2280,7 +2294,7 @@
         <div class="stats-row" style="margin-top:10px;">
           <div class="stat-card">
             <span>Client Selling Price</span>
-            <b>${priceHtml(f)}</b>
+            <b>${f.parentId ? formatINR(f.flightPrice) : priceHtml(f)}</b>
           </div>
           <div class="stat-card">
             <span>Received (Recorded)</span>
@@ -2303,6 +2317,7 @@
           </div>` : ''}
         </div>
 
+        ${f.parentId ? linkedFlightBannerHtml(f) : ''}
         <!-- SECTION 1: CLIENT & PASSENGER INFO -->
         <div class="sec-card">
           <div class="sec-head">
@@ -2353,6 +2368,7 @@
         <!-- SECTION 4: VISA CONSULTANCY TRACKING -->
         ${f.service === "visa" ? renderVisaTrackingSection(f) : ""}
 
+        ${f.service === "tour" ? renderPackageFlightsSection(f) : ""}
         <!-- SECTION 5: CLIENT PAYMENTS & ADVANCE ENTRY -->
         <div class="sec-card">
           <div class="sec-head">
@@ -2365,7 +2381,7 @@
                 <div id="bf-sell-wrap" ${f.service === "other" && f.priceUnconfirmed ? 'style="display:none;"' : ''}>
                 <label>${f.service === "other" ? "Service Price *" : "Total Price to Client *"}</label>
                 <div style="display:flex; gap:6px; min-width:0;">
-                <input type="number" id="bf-sell" class="form-control" style="min-width:0; flex:1;" value="${(() => { const v = priceCur(f) !== 'INR' ? +f.sellFx : (f.service === "other" && f.otherBase != null ? +f.otherBase : sellAmt); return v ? v : ''; })()}" min="0" step="0.01" placeholder="Enter"${f.service === "other" ? ' oninput="updateOtherTotals()"' : ''}>
+                <input type="number" id="bf-sell" class="form-control" style="min-width:0; flex:1;" value="${(() => { const v = priceCur(f) !== 'INR' ? +f.sellFx : (f.parentId ? (+f.flightPrice || '') : (f.service === "tour" && f.baseSell != null ? +f.baseSell : (f.service === "other" && f.otherBase != null ? +f.otherBase : sellAmt))); return v ? v : ''; })()}" min="0" step="0.01" placeholder="Enter"${f.service === "other" ? ' oninput="updateOtherTotals()"' : ''}>
                 ${curSelectHtml('bf-sell-cur', priceCur(f), f.service === "other" ? ' onchange="updateOtherTotals()"' : '')}
                 </div>
                 ${priceCur(f) !== 'INR' && +f.sellFx > 0 ? (+f.sellInr > 0
@@ -2397,7 +2413,8 @@
             ${f.service === "other" ? renderOtherExtraCharges(f, recTotal) : ""}
 
             <!-- Client Payment Table -->
-            <div class="tbl-wrapper" style="margin-bottom:14px;">
+            ${f.parentId ? '<div style="margin-bottom:14px; padding:10px 14px; background:#FFFBEB; border-radius:8px; font-size:13px;">Client payments for this flight are recorded on package <b>' + htmlEscape(f.parentId) + '</b>.</div>' : ''}
+            <div class="tbl-wrapper" style="margin-bottom:14px;${f.parentId ? 'display:none;' : ''}">
               <table>
                 <thead>
                   <tr>
@@ -2432,7 +2449,7 @@
             </div>
 
             <!-- Add Payment Form -->
-            <div style="background:#F8FAFC; padding:12px; border-radius:var(--radius-sm); border:1px solid var(--border);">
+            <div style="background:#F8FAFC; padding:12px; border-radius:var(--radius-sm); border:1px solid var(--border);${f.parentId ? 'display:none;' : ''}">
               <b style="display:block; margin-bottom:8px; font-size:12px; color:var(--brand);">+ Record Client Payment / Advance:</b>
               <div class="form-grid-5">
                 <input type="date" id="new-pay-date" class="form-control" value="${localDate()}">
@@ -2461,6 +2478,198 @@
     }
 
     /* SERVICE SPECIFIC INPUT FORM ELEMENTS */
+    /* ===== FLIGHTS ADDED TO A PACKAGE =====
+       A package can get a flight that a colleague books. The flight is its own booking
+       (owner = the package owner, handledBy = the colleague) with parentId = package id.
+       The flight's price is added to the package total (package.sell = own price + flights).
+       Client payments are taken on the package only. */
+    function linkedFlightsOf(pkg) { return pkg ? DB.bookings.filter(b => b.parentId === pkg.id) : []; }
+    function refreshPackageTotals(pkg) {
+      if (!pkg || pkg.service !== 'tour') return;
+      const linked = linkedFlightsOf(pkg);
+      pkg.linkedSell = linked.reduce((a, x) => a + (+x.flightPrice || 0), 0);
+      if (pkg.baseSell == null) pkg.baseSell = +pkg.sell || 0; // first flight: the current price is the package's own price
+      pkg.sell = (+pkg.baseSell || 0) + pkg.linkedSell;
+    }
+    function syncLinkedFlight(f) {
+      if (!f || !f.parentId) return;
+      const p = DB.bookings.find(b => b.id === f.parentId);
+      if (!p) return;
+      (p.flightRequests || []).forEach(r => {
+        if (r.id !== f.requestId) return;
+        r.status = 'done'; r.flightId = f.id; // saved flight = the colleague completed it
+      });
+      refreshPackageTotals(p);
+    }
+    function myFlightRequests() {
+      const out = [];
+      DB.bookings.forEach(p => (p.flightRequests || []).forEach(r => {
+        if (r.to === currentUsername && r.status !== 'done') out.push({ p, r });
+      }));
+      return out;
+    }
+    function colleagueOptionsHtml(selected) {
+      return loadUsers()
+        .filter(u => u.role === 'sales' && u.active !== false && (u.approvalStatus == null || u.approvalStatus === 'approved') && u.username !== currentUsername)
+        .map(u => `<option value="${htmlEscape(u.username)}"${u.username === selected ? ' selected' : ''}>${htmlEscape(u.name || u.username)} (${htmlEscape(u.username)})</option>`).join('');
+    }
+    function renderPackageFlightsSection(f) {
+      const reqs = f.flightRequests || [];
+      const linked = linkedFlightsOf(f);
+      const pending = !!PENDING_NEW_BOOKING && PENDING_NEW_BOOKING.id === f.id;
+      const canAsk = canSaveBooking(f) && !pending;
+      return `
+        <div class="sec-card">
+          <div class="sec-head">
+            <div class="sec-title">✈️ Flights for this package</div>
+            ${canAsk ? `<button type="button" class="btn btn-primary btn-sm" onclick="openFlightRequestModal('${htmlEscape(f.id)}')">+ Add flight (refer to a colleague)</button>` : ''}
+          </div>
+          <div class="sec-body">
+            ${pending ? '<p style="color:#B45309; font-weight:600;">Save this package first, then you can add a flight.</p>' : ''}
+            ${reqs.length ? `<div class="tbl-wrapper"><table>
+              <thead><tr><th>Sent to</th><th>Note</th><th>Requested</th><th>Status</th><th>Flight</th></tr></thead>
+              <tbody>${reqs.map(r => {
+                const fl = linked.find(x => x.id === r.flightId);
+                return `<tr>
+                  <td><strong>${htmlEscape(r.toName || r.to)}</strong></td>
+                  <td>${htmlEscape(r.note || '—')}</td>
+                  <td>${htmlEscape(r.at || '')}</td>
+                  <td>${r.status === 'done' ? '<span class="badge badge-success">Completed</span>' : `<span class="badge badge-warning">Waiting for ${htmlEscape(r.toName || r.to)}</span>`}</td>
+                  <td>${fl ? `<a class="btn-link" onclick="openBookingFile('${htmlEscape(fl.id)}')">${htmlEscape(fl.id)} · ${formatINR(fl.flightPrice)}</a>` : '—'}</td>
+                </tr>`;
+              }).join('')}</tbody></table></div>`
+              : '<p style="color:var(--text-muted);">No flight added yet. Use "+ Add flight" when the customer also needs a flight.</p>'}
+            ${linked.length ? `<p style="margin-top:10px; font-size:13.5px;">Flights added to this package: <b>${formatINR(f.linkedSell || 0)}</b> · Package total now <b>${formatINR(f.sell)}</b></p>` : ''}
+          </div>
+        </div>`;
+    }
+    function linkedFlightBannerHtml(f) {
+      const p = DB.bookings.find(b => b.id === f.parentId);
+      const req = p && (p.flightRequests || []).find(r => r.id === f.requestId);
+      return `<div style="background:linear-gradient(135deg,#F0F9FF 0%,#E0F2FE 100%); border:1.5px solid #BAE6FD; border-radius:12px; padding:12px 16px; margin-bottom:14px;">
+        ✈️ <b>Flight for package ${htmlEscape(f.parentId)}</b>${p ? ' · ' + htmlEscape(p.client || '') : ''}
+        · Requested by <b>${htmlEscape(req ? (req.byName || req.by) : '—')}</b>
+        · Handled by <b>${htmlEscape(f.handledByName || f.handledBy || '—')}</b>
+        <br><small style="color:#475569;">Client payments are taken on the package. The price below is added to the package total.</small>
+        ${p ? `<div style="margin-top:8px;"><button type="button" class="btn btn-outline btn-sm" onclick="openBookingFile('${htmlEscape(p.id)}')">Open package</button></div>` : ''}
+      </div>`;
+    }
+    function openFlightRequestModal(pkgId) {
+      if (!requirePermission('create')) return;
+      const options = colleagueOptionsHtml('');
+      if (!options) { alert('There is no other approved sales colleague to refer this to yet.'); return; }
+      const wrap = document.createElement('div');
+      wrap.id = 'flight-request-modal';
+      wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.5); z-index:410; display:flex; align-items:center; justify-content:center; padding:16px;';
+      wrap.innerHTML = `
+        <form id="flight-request-form" style="background:#fff; border-radius:14px; max-width:440px; width:100%; padding:24px; box-shadow:0 20px 60px rgba(0,0,0,0.3);">
+          <b style="display:block; font-size:17px; margin-bottom:4px;">✈️ Add flight for this package</b>
+          <p style="font-size:13px; color:#64748B; margin:0 0 16px;">Choose the colleague who will book the flight. They get a notification.</p>
+          <div class="form-group"><label for="fr-user">Refer to (sales colleague) *</label>
+            <select id="fr-user" class="form-control" required><option value="" disabled selected>Select colleague</option>${options}</select></div>
+          <div class="form-group"><label for="fr-note">Note for the colleague</label>
+            <input id="fr-note" class="form-control" maxlength="300" placeholder="e.g. return flight from Kochi, 12 Dec"></div>
+          <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:12px;">
+            <button type="button" class="btn btn-outline" id="fr-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="fr-submit">Send request</button>
+          </div>
+        </form>`;
+      document.body.appendChild(wrap);
+      const close = () => wrap.remove();
+      wrap.querySelector('#fr-cancel').onclick = close;
+      wrap.addEventListener('click', e => { if (e.target === wrap) close(); });
+      wrap.querySelector('#flight-request-form').onsubmit = e => {
+        e.preventDefault();
+        const to = wrap.querySelector('#fr-user').value;
+        const note = wrap.querySelector('#fr-note').value;
+        close();
+        requestFlightFromColleague(pkgId, to, note);
+      };
+    }
+    function requestFlightFromColleague(pkgId, toUsername, note) {
+      if (!requireBooking(pkgId)) return;
+      refreshFromStorage();
+      const pkg = DB.bookings.find(b => b.id === pkgId);
+      if (!pkg) return;
+      if (PENDING_NEW_BOOKING && PENDING_NEW_BOOKING.id === pkgId) { alert('Save the package first, then add a flight.'); return; }
+      const colleague = loadUsers().find(u => u.username === toUsername && u.role === 'sales' && u.active !== false);
+      if (!colleague || colleague.username === currentUsername) { alert('Choose a sales colleague (not yourself).'); return; }
+      if (currentEditingFileId === pkgId) { try { saveFormValuesToRecord(pkg); } catch (_) {} }
+      pkg.flightRequests = (pkg.flightRequests || []).concat([{
+        id: 'FR' + Date.now(), to: colleague.username, toName: colleague.name || colleague.username,
+        note: String(note || '').trim().slice(0, 300), by: currentUsername, byName: currentUser,
+        at: localDate(), status: 'waiting', flightId: null
+      }]);
+      addLog(currentUser, ROLES[currentRole].label, pkg.id, 'Flight requested', 'Referred to ' + (colleague.name || colleague.username) + (note ? ' · ' + String(note).trim() : ''));
+      if (!saveData()) return;
+      renderMain();
+      showToast('Flight request sent to ' + (colleague.name || colleague.username));
+    }
+    // Opens a new flight form, pre-filled from the package, for the colleague who was referred.
+    function startFlightWork(pkgId, reqId) {
+      refreshFromStorage();
+      const p = DB.bookings.find(b => b.id === pkgId);
+      const r = p && (p.flightRequests || []).find(x => x.id === reqId);
+      if (!p || !r || r.to !== currentUsername || r.status === 'done') { alert('This request is no longer open.'); return; }
+      if (r.flightId && DB.bookings.some(b => b.id === r.flightId)) { closeFlightBell(); openBookingFile(r.flightId); return; }
+      if (!can('create')) { alert('Your account cannot create bookings.'); return; }
+      closeFlightBell();
+      const id = nextBookingId();
+      const newRec = {
+        id, service: 'flight', client: p.client || '', mobile: p.mobile || '', address: p.address || '',
+        dest: '', start: '', end: '', pax: p.pax || 1, sell: 0, flightPrice: 0,
+        owner: p.owner, ownerUsername: p.ownerUsername,
+        handledBy: currentUsername, handledByName: currentUser,
+        parentId: p.id, requestId: r.id,
+        submitted: false, salesKnows: false, dmcName: '', dmcNet: 0, cost: 0, costPending: true,
+        opsApproved: false, supplierPaid: false, utr: '', invoiceNo: '', vyapar: false,
+        receipts: [], schedule: [], tripType: 'Return', fareType: 'portal', ticketStatus: 'Not issued',
+        from: '', to: '', depart: '', ret: '', airline: '', paxNames: '', pnr: '', ticketNo: '',
+        issuedBy: 'Booking staff', issueDate: ''
+      };
+      PENDING_NEW_BOOKING = newRec;
+      DB.bookings.unshift(newRec);
+      openBookingFile(id);
+    }
+    // ----- notification bell -----
+    let __flightBellSig = '';
+    function updateFlightBell() {
+      const btn = document.getElementById('flight-bell-btn');
+      if (!btn || !signedInUser()) return;
+      const items = myFlightRequests();
+      btn.hidden = items.length === 0;
+      document.getElementById('flight-bell-count').textContent = items.length ? String(items.length) : '';
+      const sig = items.map(x => x.p.id + x.r.id).join('|');
+      if (sig !== __flightBellSig) { __flightBellSig = sig; renderFlightBellPanel(items); }
+    }
+    function renderFlightBellPanel(items) {
+      const panel = document.getElementById('flight-bell-panel');
+      if (!panel) return;
+      panel.innerHTML = items.length
+        ? '<b style="display:block; margin-bottom:6px;">Flight requests for you</b>' + items.map(({ p, r }) => `
+            <div style="border-top:1px solid var(--border); padding:8px 0;">
+              <div style="font-size:13.5px;"><b>${htmlEscape(r.byName || r.by)}</b> asked you to book a flight for <b>${htmlEscape(p.client || '')}</b> <small>(${htmlEscape(p.id)})</small></div>
+              ${r.note ? `<small style="color:var(--text-muted);">${htmlEscape(r.note)}</small><br>` : ''}
+              <button type="button" class="btn btn-primary btn-sm" style="margin-top:6px;" onclick="startFlightWork('${htmlEscape(p.id)}','${htmlEscape(r.id)}')">Start work</button>
+            </div>`).join('')
+        : '<small>No flight requests.</small>';
+    }
+    function closeFlightBell() { const panel = document.getElementById('flight-bell-panel'); if (panel) panel.style.display = 'none'; }
+    function toggleFlightBell(ev) {
+      if (ev) ev.stopPropagation();
+      const panel = document.getElementById('flight-bell-panel');
+      if (!panel) return;
+      const open = panel.style.display !== 'block';
+      panel.style.display = open ? 'block' : 'none';
+      if (open) renderFlightBellPanel(myFlightRequests());
+    }
+    document.addEventListener('click', e => {
+      const panel = document.getElementById('flight-bell-panel');
+      if (!panel || panel.style.display !== 'block') return;
+      if (e.target.closest && e.target.closest('#flight-bell-panel, #flight-bell-btn')) return;
+      panel.style.display = 'none';
+    });
+
     /* ===== OTHER SERVICE: ADDITIONAL CHARGES (print, delivery, etc.) =====
        Only used by "Other Service" bookings. f.otherBase is the service price,
        f.extraCharges the extra lines; f.sell (total to client) = base + extras,
@@ -3100,7 +3309,8 @@
       } else if (f.service === 'other') {
         if (!String(f.what || '').trim()) missing.push('Service Description');
       }
-      if (!(+f.sell > 0) && !(+f.sellFx > 0) && !(f.service === 'other' && f.priceUnconfirmed)) missing.push('Client Selling Price');
+      const priceNow = f.parentId ? f.flightPrice : f.sell;
+      if (!(+priceNow > 0) && !(+f.sellFx > 0) && !(f.service === 'other' && f.priceUnconfirmed)) missing.push(f.parentId ? 'Flight price' : 'Client Selling Price');
       return missing;
     }
 
@@ -3129,6 +3339,8 @@
         f.submitted = true;
         submitted = true;
       }
+      if (f.service === 'tour') refreshPackageTotals(f);
+      syncLinkedFlight(f);
       const L = buildBookingLogDetail(f);
       if (submitted) {
         addLog(currentUser, ROLES[currentRole].label, f.id, "Booking submitted", (f.service || '').toUpperCase() + " · " + L.detail, L.dmc);
@@ -3318,6 +3530,14 @@
       const restore = keys => keys.forEach(k=>{ if (Object.prototype.hasOwnProperty.call(before,k)) f[k]=before[k]; else delete f[k]; });
       if (!canEditDetails(before)) restore(['client','mobile','address','dest','start','end','pax','from','to','depart','ret','airline','tripType','passengers','paxNames','hotel','city','checkin','checkout','rooms','country','visaType','appt','what','date']);
       if (!canEditPrice(before)) restore(['sell','otherBase','priceUnconfirmed','sellCur','sellFx','sellInr','sellRate']);
+      if (f.parentId) {
+        // Flight added to a package: the typed price is the flight's price (added to the package total).
+        if (canEditPrice(before) && has('bf-sell')) f.flightPrice = Math.max(0, +val('bf-sell') || 0);
+        f.sell = 0;
+      } else if (f.service === 'tour' && f.baseSell != null && has('bf-sell') && canEditPrice(before)) {
+        f.baseSell = Math.max(0, +val('bf-sell') || 0);
+        f.sell = f.baseSell + (+f.linkedSell || 0);
+      }
       if (f.service === 'other') {
         // Internal costs can be added by anyone with costing rights, even after submit
         // (Accounts approves them before they are paid).

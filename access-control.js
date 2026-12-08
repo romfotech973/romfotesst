@@ -75,8 +75,13 @@ function ownsBooking(b) {
   const user = signedInUser();
   return !!user && (b.ownerUsername ? b.ownerUsername.toLowerCase() === user.username.toLowerCase() : b.owner === user.name);
 }
+// The staff member who handles a flight added to someone else's package.
+function isFlightHandler(b) {
+  const user = signedInUser();
+  return !!(user && b && b.handledBy && b.handledBy.toLowerCase() === user.username.toLowerCase());
+}
 function canViewBooking(b) {
-  return !!b && can('bookings') && (isAdmin() || (ownsBooking(b) || (can('allBookings') && (b.submitted || can('drafts')))));
+  return !!b && can('bookings') && (isAdmin() || ownsBooking(b) || isFlightHandler(b) || (can('allBookings') && (b.submitted || can('drafts'))));
 }
 function visibleBookings() { return DB.bookings.filter(canViewBooking); }
 function requireBooking(id, permission) {

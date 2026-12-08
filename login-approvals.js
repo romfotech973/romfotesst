@@ -1,6 +1,6 @@
 function openLoginApprovals(){if(!requireAdmin())return;if(__bookingDirty && !confirm('Discard unsaved booking changes?'))return;__bookingDirty=false;currentEditingFileId=null;activeTab='approvals';setRoleTabs(true);}
 function pendingLoginRequests(){return loadUsers().filter(u=>u.role!=='admin' && u.approvalStatus==='pending');}
-function updateApprovalNotice(){const button=document.getElementById('login-approval-alert');if(!button)return;const count=isAdmin()?pendingLoginRequests().length:0;button.hidden=!count;button.textContent='Registrations ('+count+')';}
+function updateApprovalNotice(){ if(typeof updateFlightBell==='function')updateFlightBell();const button=document.getElementById('login-approval-alert');if(!button)return;const count=isAdmin()?pendingLoginRequests().length:0;button.hidden=!count;button.textContent='Registrations ('+count+')';}
 function renderLoginApprovals(container){
  if(!requireAdmin())return;
  const users=loadUsers().filter(u=>u.role!=='admin' && u.approvalStatus);
