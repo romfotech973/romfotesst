@@ -185,3 +185,26 @@ function applyParsedCustomerDetails(p,fileId) {
   if(applied.length) __bookingDirty=true;
   return [...new Set(applied)];
 }
+
+// Reads text from a JPG/PNG ticket photo (OCR). Tesseract is loaded only when an image is uploaded.
+let __tesseractLoading = null;
+function loadTesseract() {
+  if (window.Tesseract && window.Tesseract.recognize) return Promise.resolve();
+  if (!__tesseractLoading) {
+    __tesseractLoading = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+      s.onload = () => resolve();
+      s.onerror = () => { __tesseractLoading = null; reject(new Error('Could not load the image reader. Check your connection and try again.')); };
+      document.head.appendChild(s);
+    });
+  }
+  return __tesseractLoading;
+}
+async function readImageText(file, onProgress) {
+  await loadTesseract();
+  const r = await window.Tesseract.recognize(file, 'eng', {
+    logger: m => { if (m && m.status === 'recognizing text' && onProgress) onProgress(Math.round((m.progress || 0) * 100)); }
+  });
+  return (r && r.data && r.data.text) || '';
+}

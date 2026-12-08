@@ -2291,7 +2291,7 @@
         <button type="button" class="btn btn-success" onclick="saveBookingChanges('${htmlEscape(f.id)}')" title="Save all sections" style="position:fixed; right:22px; bottom:22px; z-index:70; padding:13px 22px; font-size:14px; font-weight:700; border-radius:999px; box-shadow:0 8px 24px rgba(22,163,74,0.40); display:flex; align-items:center; gap:8px; cursor:pointer;">${f.submitted ? '💾 Save All Changes' : '💾 Save & Submit'}</button>
 
         <!-- QUICK FINANCIAL SUMMARY BANNER -->
-        <div class="stats-row" style="margin-top:10px;">
+        <div class="stats-row" style="margin-top:10px;${referredView(f) ? 'display:none;' : ''}">
           <div class="stat-card">
             <span>Client Selling Price</span>
             <b>${f.parentId ? formatINR(f.flightPrice) : priceHtml(f)}</b>
@@ -2330,14 +2330,14 @@
                 <div style="width:42px; height:42px; border-radius:10px; background:#0284C7; color:#fff; display:flex; align-items:center; justify-content:center; font-size:20px; flex-shrink:0;">✈️</div>
                 <div style="flex:1; min-width:220px;">
                   <b style="display:block; font-size:14px; color:#0369A1;">Auto-fill Flight Booking from Document</b>
-                  <small style="color:#475569; font-size:12.5px;">Upload the airline e-ticket / itinerary PDF. Route, airline, PNR, ticket number, passengers, dates &amp; amount are detected and filled automatically — please review before saving.</small>
+                  <small style="color:#475569; font-size:12.5px;">Upload the airline e-ticket / itinerary as PDF, JPG or PNG. Route, airline, PNR, ticket number, passengers, dates &amp; amount are detected and filled automatically — please review before saving.</small>
                 </div>
-                <input type="file" id="bf-doc-upload" accept="application/pdf,.pdf,.txt" style="display:none" onchange="handleCustomerDocUpload(this)">
-                <button type="button" class="btn btn-primary btn-sm" style="padding:9px 16px; font-weight:600; white-space:nowrap;" onclick="triggerCustomerDocImport('${htmlEscape(f.id)}')">📄 Upload Ticket PDF</button>
+                <input type="file" id="bf-doc-upload" accept="application/pdf,.pdf,.txt,image/jpeg,image/png,.jpg,.jpeg,.png" style="display:none" onchange="handleCustomerDocUpload(this)">
+                <button type="button" class="btn btn-primary btn-sm" style="padding:9px 16px; font-weight:600; white-space:nowrap;" onclick="triggerCustomerDocImport('${htmlEscape(f.id)}')">📄 Upload Ticket (PDF / JPG / PNG)</button>
               </div>
               <div id="bf-doc-import-status" style="margin-top:10px; font-size:12.5px; color:#475569; font-weight:600;"></div>
             </div>` : ""}
-            <div class="${f.service === "flight" ? "form-grid-2" : "form-grid-3"}">
+            <div class="${f.service === "flight" ? "form-grid-2" : "form-grid-3"}"${referredView(f) ? ' style="display:none;"' : ''}>
               ${f.service === "flight" ? `
               <input type="hidden" id="bf-client" value="${htmlEscape(f.client || "")}">
               ` : `
@@ -2521,8 +2521,8 @@
       return `
         <div class="sec-card">
           <div class="sec-head">
-            <div class="sec-title">✈️ Flights for this package</div>
-            ${canAsk ? `<button type="button" class="btn btn-primary btn-sm" onclick="openFlightRequestModal('${htmlEscape(f.id)}')">+ Add flight (refer to a colleague)</button>` : ''}
+            <div class="sec-title">✈️ Flights &amp; services for this package</div>
+            ${canAsk ? `<button type="button" class="btn btn-primary btn-sm" onclick="openFlightRequestModal('${htmlEscape(f.id)}')">+ Add flight or service (refer to a colleague)</button>` : ''}
           </div>
           <div class="sec-body">
             ${pending ? '<p style="color:#B45309; font-weight:600;">Save this package first, then you can add a flight.</p>' : ''}
@@ -2532,14 +2532,14 @@
                 const fl = linked.find(x => x.id === r.flightId);
                 return `<tr>
                   <td><strong>${htmlEscape(r.toName || r.to)}</strong></td>
-                  <td>${htmlEscape(r.note || '—')}</td>
+                  <td>${r.service === 'other' ? '🧾 Other service' : '✈️ Flight'}${r.note ? ' · ' + htmlEscape(r.note) : ''}</td>
                   <td>${htmlEscape(r.at || '')}</td>
                   <td>${r.status === 'done' ? '<span class="badge badge-success">Completed</span>' : `<span class="badge badge-warning">Waiting for ${htmlEscape(r.toName || r.to)}</span>`}</td>
                   <td>${fl ? `<a class="btn-link" onclick="openBookingFile('${htmlEscape(fl.id)}')">${htmlEscape(fl.id)} · ${formatINR(fl.flightPrice)}</a>` : '—'}</td>
                 </tr>`;
               }).join('')}</tbody></table></div>`
-              : '<p style="color:var(--text-muted);">No flight added yet. Use "+ Add flight" when the customer also needs a flight.</p>'}
-            ${linked.length ? `<p style="margin-top:10px; font-size:13.5px;">Flights added to this package: <b>${formatINR(f.linkedSell || 0)}</b> · Package total now <b>${formatINR(f.sell)}</b></p>` : ''}
+              : '<p style="color:var(--text-muted);">Nothing referred yet. Use "+ Add flight or service" when the customer also needs a flight or another service.</p>'}
+            ${linked.length ? `<p style="margin-top:10px; font-size:13.5px;">Flights &amp; services added to this package: <b>${formatINR(f.linkedSell || 0)}</b> · Package total now <b>${formatINR(f.sell)}</b></p>` : ''}
           </div>
         </div>`;
     }
@@ -2547,7 +2547,7 @@
       const p = DB.bookings.find(b => b.id === f.parentId);
       const req = p && (p.flightRequests || []).find(r => r.id === f.requestId);
       return `<div style="background:linear-gradient(135deg,#F0F9FF 0%,#E0F2FE 100%); border:1.5px solid #BAE6FD; border-radius:12px; padding:12px 16px; margin-bottom:14px;">
-        ✈️ <b>Flight for package ${htmlEscape(f.parentId)}</b>${p ? ' · ' + htmlEscape(p.client || '') : ''}
+        ${f.service === 'other' ? '🧾 <b>Service' : '✈️ <b>Flight'} for package ${htmlEscape(f.parentId)}</b>${p ? ' · ' + htmlEscape(p.client || '') : ''}
         · Requested by <b>${htmlEscape(req ? (req.byName || req.by) : '—')}</b>
         · Handled by <b>${htmlEscape(f.handledByName || f.handledBy || '—')}</b>
         <br><small style="color:#475569;">Client payments are taken on the package. The price below is added to the package total.</small>
@@ -2563,10 +2563,12 @@
       wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.5); z-index:410; display:flex; align-items:center; justify-content:center; padding:16px;';
       wrap.innerHTML = `
         <form id="flight-request-form" style="background:#fff; border-radius:14px; max-width:440px; width:100%; padding:24px; box-shadow:0 20px 60px rgba(0,0,0,0.3);">
-          <b style="display:block; font-size:17px; margin-bottom:4px;">✈️ Add flight for this package</b>
-          <p style="font-size:13px; color:#64748B; margin:0 0 16px;">Choose the colleague who will book the flight. They get a notification.</p>
+          <b style="display:block; font-size:17px; margin-bottom:4px;">Add flight or service for this package</b>
+          <p style="font-size:13px; color:#64748B; margin:0 0 16px;">Choose the colleague who will do it. They get a notification.</p>
           <div class="form-group"><label for="fr-user">Refer to (sales colleague) *</label>
             <select id="fr-user" class="form-control" required><option value="" disabled selected>Select colleague</option>${options}</select></div>
+          <div class="form-group"><label for="fr-service">What should they do? *</label>
+            <select id="fr-service" class="form-control"><option value="flight" selected>✈️ Book a flight / ticket</option><option value="other">🧾 Other service</option></select></div>
           <div class="form-group"><label for="fr-note">Note for the colleague</label>
             <input id="fr-note" class="form-control" maxlength="300" placeholder="e.g. return flight from Kochi, 12 Dec"></div>
           <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:12px;">
@@ -2582,11 +2584,12 @@
         e.preventDefault();
         const to = wrap.querySelector('#fr-user').value;
         const note = wrap.querySelector('#fr-note').value;
+        const service = wrap.querySelector('#fr-service').value === 'other' ? 'other' : 'flight';
         close();
-        requestFlightFromColleague(pkgId, to, note);
+        requestFlightFromColleague(pkgId, to, note, service);
       };
     }
-    function requestFlightFromColleague(pkgId, toUsername, note) {
+    function requestFlightFromColleague(pkgId, toUsername, note, service) {
       if (!requireBooking(pkgId)) return;
       refreshFromStorage();
       const pkg = DB.bookings.find(b => b.id === pkgId);
@@ -2597,13 +2600,14 @@
       if (currentEditingFileId === pkgId) { try { saveFormValuesToRecord(pkg); } catch (_) {} }
       pkg.flightRequests = (pkg.flightRequests || []).concat([{
         id: 'FR' + Date.now(), to: colleague.username, toName: colleague.name || colleague.username,
+        service: service === 'other' ? 'other' : 'flight',
         note: String(note || '').trim().slice(0, 300), by: currentUsername, byName: currentUser,
         at: localDate(), status: 'waiting', flightId: null
       }]);
-      addLog(currentUser, ROLES[currentRole].label, pkg.id, 'Flight requested', 'Referred to ' + (colleague.name || colleague.username) + (note ? ' · ' + String(note).trim() : ''));
+      addLog(currentUser, ROLES[currentRole].label, pkg.id, service === 'other' ? 'Service requested' : 'Flight requested', 'Referred to ' + (colleague.name || colleague.username) + (note ? ' · ' + String(note).trim() : ''));
       if (!saveData()) return;
       renderMain();
-      showToast('Flight request sent to ' + (colleague.name || colleague.username));
+      showToast('Request sent to ' + (colleague.name || colleague.username));
     }
     // Opens a new flight form, pre-filled from the package, for the colleague who was referred.
     function startFlightWork(pkgId, reqId) {
@@ -2627,10 +2631,16 @@
         from: '', to: '', depart: '', ret: '', airline: '', paxNames: '', pnr: '', ticketNo: '',
         issuedBy: 'Booking staff', issueDate: ''
       };
+      if (r.service === 'other') {
+        // Referred Other service: the colleague records the service and its price/internal costs.
+        Object.assign(newRec, { service: 'other', what: r.note || '', date: '', otherBase: 0, extrasOn: false, extraCharges: [], priceUnconfirmed: false });
+      }
       PENDING_NEW_BOOKING = newRec;
       DB.bookings.unshift(newRec);
       openBookingFile(id);
     }
+    // A referred record, seen by the colleague who handles it: show only their ticket/service data.
+    function referredView(f) { return !!f.parentId && !isAdmin() && !ownsBooking(f); }
     // ----- notification bell -----
     let __flightBellSig = '';
     function updateFlightBell() {
@@ -2648,7 +2658,7 @@
       panel.innerHTML = items.length
         ? '<b style="display:block; margin-bottom:6px;">Flight requests for you</b>' + items.map(({ p, r }) => `
             <div style="border-top:1px solid var(--border); padding:8px 0;">
-              <div style="font-size:13.5px;"><b>${htmlEscape(r.byName || r.by)}</b> asked you to book a flight for <b>${htmlEscape(p.client || '')}</b> <small>(${htmlEscape(p.id)})</small></div>
+              <div style="font-size:13.5px;"><b>${htmlEscape(r.byName || r.by)}</b> asked you to book a ${r.service === 'other' ? 'service' : 'flight'} for <b>${htmlEscape(p.client || '')}</b> <small>(${htmlEscape(p.id)})</small></div>
               ${r.note ? `<small style="color:var(--text-muted);">${htmlEscape(r.note)}</small><br>` : ''}
               <button type="button" class="btn btn-primary btn-sm" style="margin-top:6px;" onclick="startFlightWork('${htmlEscape(p.id)}','${htmlEscape(r.id)}')">Start work</button>
             </div>`).join('')
@@ -3021,8 +3031,11 @@
           text = await extractTextFromPdfFile(file);
         } else if (name.endsWith('.txt') || file.type === 'text/plain') {
           text = await readFileAsText(file);
+        } else if (/\.(jpe?g|png)$/.test(name) || /^image\/(jpeg|png)$/.test(file.type || '')) {
+          setStatus('Reading image...', false);
+          text = await readImageText(file, pct => setStatus('Reading image... ' + pct + '%', false));
         } else {
-          throw new Error('Please upload a PDF or TXT document.');
+          throw new Error('Please upload a PDF, JPG, PNG or TXT document.');
         }
         text = (text || '').replace(/\r/g, '');
         if (!text.trim()) {
@@ -3330,7 +3343,11 @@
       saveFormValuesToRecord(check);
       const missing = validateBooking(check);
       if (f.submitted && missing.some(item => !validateBooking(f).includes(item))) { alert('Please correct: '+missing.join(', ')); return {ok:false}; }
+      const oldPrice = +f.sell || 0, wasSubmittedBefore = !!f.submitted;
       saveFormValuesToRecord(f);
+      if (!isNew && wasSubmittedBefore && (+f.sell || 0) !== oldPrice) {
+        addLog(currentUser, ROLES[currentRole].label, f.id, 'Price changed', 'Total ' + formatINR(oldPrice) + ' → ' + formatINR(+f.sell || 0));
+      }
       if (isNew) { PENDING_NEW_BOOKING = null; currentEditingFileId = f.id; if (!f.createdAt) f.createdAt = localDate(); } // saved from now on
       const paid = commitPendingPayment(f);
       const wasSubmitted = !!f.submitted;
@@ -3544,6 +3561,7 @@
         if (!canEditInternalCost(before)) restore(['extrasOn','extraCharges']);
         const base = f.priceUnconfirmed ? 0 : (priceCur(f) !== 'INR' ? (+f.sellInr || 0) : (f.otherBase != null ? +f.otherBase || 0 : Math.max(0, (+before.sell || 0) - (before.extrasOn ? otherExtrasTotal(before.extraCharges) : 0))));
         f.sell = base + (f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
+        if (f.parentId) f.flightPrice = f.sell; // referred service: its price is added to the package total
       }
       if (!can('costing')) restore(['salesKnows','dmcName','dmcNet','cost','costPending','ourPrice','supplier','dmcCur','dmcFx','dmcInr','dmcRate']);
       if (!can('ticketing')) restore(['ticketNo','pnr','fareType','ticketStatus','issueDate']);

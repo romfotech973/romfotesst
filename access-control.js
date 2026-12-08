@@ -92,7 +92,8 @@ function requireBooking(id, permission) {
   return true;
 }
 function canEditDetails(f) { return can('edit') && (!f.submitted || can('editAfter')); }
-function canEditPrice(f) { return can('editPrice') && (!f.submitted || can('editPriceAfter')); }
+// Sales can edit the total on their own bookings (even after submit); a referred handler can edit their own ticket/service price.
+function canEditPrice(f) { return can('editPrice') && (!f.submitted || can('editPriceAfter') || ownsBooking(f) || isFlightHandler(f)); }
 function canSaveBooking(f) {
   return canViewBooking(f) && (canEditDetails(f) || canEditPrice(f) || ['costing','ticketing','visa','invoice','receipts'].some(can));
 }
