@@ -1834,7 +1834,7 @@
        Services (Package / Ticket / Visa / Other) and one "From" date.
        The KPI cards, the table, search and Excel/PDF exports all use the filtered list. */
     const FILTER_SERVICES = [['tour', 'Package'], ['flight', 'Ticket'], ['visa', 'Visa'], ['other', 'Other Service']];
-    let BOOKING_FILTER = { services: [], pay: 'all', from: '', to: '' };
+    let BOOKING_FILTER = { services: [], pay: 'all', date: '' };
     let BOOKING_FILTER_OPEN = false;
     let LIST_TAB_SERVICE = 'all';
     function bookingTravelDate(b) { return b.start || b.depart || b.appt || b.date || b.checkin || ''; }
@@ -1844,11 +1844,9 @@
       const F = BOOKING_FILTER;
       return files.filter(b => {
         if (LIST_TAB_SERVICE === 'all' && F.services.length && !F.services.includes(b.service)) return false;
-        if (F.from || F.to) {
-          const d = bookingTravelDate(b);
-          if (!d) return false;
-          if (F.from && d < F.from) return false;
-          if (F.to && d > F.to) return false;
+        if (F.date) {
+          // One travel date: bookings whose travel start date is that day.
+          if (String(bookingTravelDate(b)).slice(0, 10) !== F.date) return false;
         }
         if (F.pay === 'pending' && !balanceInfo(b).due) return false;
         if (F.pay === 'paid' && balanceInfo(b).due) return false;
@@ -1862,7 +1860,7 @@
     }
     function bookingFilterCount() {
       const F = BOOKING_FILTER;
-      return (LIST_TAB_SERVICE === 'all' && F.services.length ? 1 : 0) + (F.from || F.to ? 1 : 0) + (F.pay !== 'all' ? 1 : 0);
+      return (LIST_TAB_SERVICE === 'all' && F.services.length ? 1 : 0) + (F.date ? 1 : 0) + (F.pay !== 'all' ? 1 : 0);
     }
     function bookingFilterActive() { return bookingFilterCount() > 0; }
     function toggleFilterService(svc, on) {
@@ -1873,7 +1871,7 @@
     }
     function setBookingFilter(key, value) { BOOKING_FILTER[key] = value; renderMain(); }
     function clearBookingFilter() {
-      BOOKING_FILTER = { services: [], pay: 'all', from: '', to: '' };
+      BOOKING_FILTER = { services: [], pay: 'all', date: '' };
       renderMain();
     }
     function toggleBookingFilterPanel(ev) {
@@ -1907,10 +1905,7 @@
               </label>`).join('')}
             <small style="display:block; color:var(--text-muted); margin:2px 0 12px;">Nothing ticked = all services</small>` : ''}
             <b style="display:block; font-size:12.5px; margin-bottom:6px; color:var(--brand);">Travel date</b>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-              <label style="font-size:12px; color:var(--text-muted);">From<input type="date" id="flt-from" class="form-control" min="1900-01-01" max="9999-12-31" value="${htmlEscape(F.from)}" onchange="setBookingFilter('from', this.value)"></label>
-              <label style="font-size:12px; color:var(--text-muted);">To<input type="date" id="flt-to" class="form-control" min="1900-01-01" max="9999-12-31" value="${htmlEscape(F.to)}" onchange="setBookingFilter('to', this.value)"></label>
-            </div>
+            <input type="date" id="flt-date" class="form-control" min="1900-01-01" max="9999-12-31" value="${htmlEscape(F.date)}" title="Show bookings travelling on this date" onchange="setBookingFilter('date', this.value)">
             <b style="display:block; font-size:12.5px; margin:12px 0 6px; color:var(--brand);">Pending amount</b>
             <select id="flt-pay" class="form-control" onchange="setBookingFilter('pay', this.value)">
               <option value="all" ${F.pay === 'all' ? 'selected' : ''}>All bookings</option>
@@ -1926,7 +1921,7 @@
       const F = BOOKING_FILTER, parts = [];
       if (LIST_TAB_SERVICE === 'all' && F.services.length) parts.push(F.services.map(s => (FILTER_SERVICES.find(x => x[0] === s) || [s, s])[1]).join(', '));
       const dmy = d => d.split('-').reverse().join('-');
-      if (F.from || F.to) parts.push('Travel ' + (F.from ? 'from ' + dmy(F.from) : '') + (F.from && F.to ? ' ' : '') + (F.to ? 'to ' + dmy(F.to) : ''));
+      if (F.date) parts.push('Travel ' + dmy(F.date));
       if (F.pay !== 'all') parts.push(F.pay === 'pending' ? 'Pending balance' : 'Fully paid');
       return `<div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:-4px 0 12px; font-size:12.5px; color:var(--text-muted);">
         <span class="badge badge-brand">Filter: ${htmlEscape(parts.join(' · '))}</span>
