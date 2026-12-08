@@ -1822,21 +1822,22 @@
     /* ========================================================
        PAGE 1: BOOKINGS LIST (WITH METRICS & EXCEL/PDF EXPORTS)
        ======================================================== */
-    /* ===== BOOKING LIST FILTERS (service + date range) =====
+    /* ===== BOOKING LIST FILTERS (filter icon next to search) =====
+       Services (Package / Ticket / Visa / Other) and one "From" date.
        The KPI cards, the table, search and Excel/PDF exports all use the filtered list. */
-    let BOOKING_FILTER = { service: 'all', by: 'travel', from: '', to: '' };
+    const FILTER_SERVICES = [['tour', 'Package'], ['flight', 'Ticket'], ['visa', 'Visa'], ['other', 'Other Service']];
+    let BOOKING_FILTER = { services: [], by: 'travel', from: '' };
+    let BOOKING_FILTER_OPEN = false;
     let LIST_TAB_SERVICE = 'all';
     function bookingTravelDate(b) { return b.start || b.depart || b.appt || b.date || b.checkin || ''; }
     function bookingCreatedDate(b) { return b.createdAt ? String(b.createdAt).slice(0, 10) : ''; }
     function applyBookingFilter(files) {
       const F = BOOKING_FILTER;
       return files.filter(b => {
-        if (F.service !== 'all' && b.service !== F.service) return false;
-        if (F.from || F.to) {
+        if (LIST_TAB_SERVICE === 'all' && F.services.length && !F.services.includes(b.service)) return false;
+        if (F.from) {
           const d = F.by === 'booked' ? bookingCreatedDate(b) : bookingTravelDate(b);
-          if (!d) return false;
-          if (F.from && d < F.from) return false;
-          if (F.to && d > F.to) return false;
+          if (!d || d < F.from) return false;
         }
         return true;
       });
@@ -1846,43 +1847,72 @@
       if (LIST_TAB_SERVICE !== 'all') files = files.filter(f => f.service === LIST_TAB_SERVICE);
       return applyBookingFilter(files);
     }
-    function bookingFilterActive() {
+    function bookingFilterCount() {
       const F = BOOKING_FILTER;
-      return (LIST_TAB_SERVICE === 'all' && F.service !== 'all') || !!F.from || !!F.to;
+      return (LIST_TAB_SERVICE === 'all' && F.services.length ? 1 : 0) + (F.from ? 1 : 0);
     }
-    function setBookingFilter(key, value) {
-      BOOKING_FILTER[key] = value;
-      if (BOOKING_FILTER.from && BOOKING_FILTER.to && BOOKING_FILTER.from > BOOKING_FILTER.to) {
-        alert('The "From" date is after the "To" date. Please check the dates.');
-      }
+    function bookingFilterActive() { return bookingFilterCount() > 0; }
+    function toggleFilterService(svc, on) {
+      const set = new Set(BOOKING_FILTER.services);
+      if (on) set.add(svc); else set.delete(svc);
+      BOOKING_FILTER.services = FILTER_SERVICES.map(x => x[0]).filter(x => set.has(x));
       renderMain();
     }
+    function setBookingFilter(key, value) { BOOKING_FILTER[key] = value; renderMain(); }
     function clearBookingFilter() {
-      BOOKING_FILTER = { service: 'all', by: BOOKING_FILTER.by, from: '', to: '' };
+      BOOKING_FILTER = { services: [], by: BOOKING_FILTER.by, from: '' };
       renderMain();
     }
-    function bookingFilterBarHtml(filterService, shown, total) {
-      const F = BOOKING_FILTER;
-      const opt = (v, label, cur) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${label}</option>`;
+    function toggleBookingFilterPanel(ev) {
+      if (ev) ev.stopPropagation();
+      BOOKING_FILTER_OPEN = !BOOKING_FILTER_OPEN;
+      const panel = document.getElementById('booking-filter-panel');
+      if (panel) panel.style.display = BOOKING_FILTER_OPEN ? 'block' : 'none';
+    }
+    // Close the filter panel when clicking anywhere else.
+    document.addEventListener('click', e => {
+      if (!BOOKING_FILTER_OPEN) return;
+      if (e.target.closest && (e.target.closest('#booking-filter-panel') || e.target.closest('#booking-filter-btn'))) return;
+      BOOKING_FILTER_OPEN = false;
+      const panel = document.getElementById('booking-filter-panel');
+      if (panel) panel.style.display = 'none';
+    });
+    function bookingFilterButtonHtml(filterService) {
+      const F = BOOKING_FILTER, n = bookingFilterCount();
+      const opt = (v, label) => `<option value="${v}" ${F.by === v ? 'selected' : ''}>${label}</option>`;
       return `
-        <div class="booking-filter-bar" style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; background:#fff; border:1px solid var(--border); border-radius:var(--radius-sm); padding:12px 14px; margin-bottom:14px;">
-          <b style="align-self:center; color:var(--brand); margin-right:4px;">🔎 Filter</b>
-          ${filterService === 'all' ? `
-          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; font-weight:600;">Service
-            <select id="flt-service" class="form-control" style="min-width:170px;" onchange="setBookingFilter('service', this.value)">
-              ${opt('all', 'All services', F.service)}${opt('tour', 'Tour Package', F.service)}${opt('flight', 'Flight Ticket', F.service)}${opt('visa', 'Visa', F.service)}${opt('other', 'Other Service', F.service)}${opt('hotel', 'Hotel', F.service)}
-            </select></label>` : ''}
-          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; font-weight:600;">Date type
-            <select id="flt-by" class="form-control" style="min-width:170px;" onchange="setBookingFilter('by', this.value)">
-              ${opt('travel', 'Travel / service date', F.by)}${opt('booked', 'Booking date', F.by)}
-            </select></label>
-          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; font-weight:600;">From
-            <input type="date" id="flt-from" class="form-control" value="${htmlEscape(F.from)}" onchange="setBookingFilter('from', this.value)"></label>
-          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; font-weight:600;">To
-            <input type="date" id="flt-to" class="form-control" value="${htmlEscape(F.to)}" onchange="setBookingFilter('to', this.value)"></label>
-          ${bookingFilterActive() ? '<button type="button" class="btn btn-outline btn-sm" style="align-self:flex-end; margin-bottom:4px;" onclick="clearBookingFilter()">✕ Clear filter</button>' : ''}
-          <span style="margin-left:auto; align-self:center; font-size:12.5px; color:var(--text-muted);">Showing <b>${shown}</b> of ${total} bookings${F.by === 'booked' && (F.from || F.to) ? ' · bookings saved before 8 Dec 2026 have no booking date' : ''}</span>
+        <div style="position:relative; display:inline-block;">
+          <button type="button" id="booking-filter-btn" class="btn ${n ? 'btn-primary' : 'btn-outline'}" title="Filter bookings" aria-haspopup="true" aria-expanded="${BOOKING_FILTER_OPEN}" onclick="toggleBookingFilterPanel(event)" style="display:flex; align-items:center; gap:6px;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8.5V19l-4 2v-7.5z"/></svg>
+            Filter${n ? ` <span style="background:#fff; color:var(--brand); border-radius:999px; padding:0 7px; font-size:11.5px; font-weight:800;">${n}</span>` : ''}
+          </button>
+          <div id="booking-filter-panel" role="dialog" aria-label="Filter bookings" style="display:${BOOKING_FILTER_OPEN ? 'block' : 'none'}; position:absolute; right:0; top:calc(100% + 6px); z-index:80; width:280px; background:#fff; border:1px solid var(--border); border-radius:12px; box-shadow:0 12px 32px rgba(15,23,42,0.18); padding:14px; text-align:left;">
+            ${filterService === 'all' ? `
+            <b style="display:block; font-size:12.5px; margin-bottom:8px; color:var(--brand);">Service</b>
+            ${FILTER_SERVICES.map(([v, label]) => `
+              <label style="display:flex; align-items:center; gap:8px; font-size:13.5px; padding:4px 0; cursor:pointer;">
+                <input type="checkbox" class="flt-svc" value="${v}" ${F.services.includes(v) ? 'checked' : ''} onchange="toggleFilterService('${v}', this.checked)"> ${label}
+              </label>`).join('')}
+            <small style="display:block; color:var(--text-muted); margin:2px 0 12px;">Nothing ticked = all services</small>` : ''}
+            <b style="display:block; font-size:12.5px; margin-bottom:6px; color:var(--brand);">From date</b>
+            <input type="date" id="flt-from" class="form-control" value="${htmlEscape(F.from)}" onchange="setBookingFilter('from', this.value)">
+            <select id="flt-by" class="form-control" style="margin-top:8px; font-size:12.5px;" onchange="setBookingFilter('by', this.value)" title="Which date to filter on">
+              ${opt('travel', 'Travel / service date')}${opt('booked', 'Booking date')}
+            </select>
+            <small style="display:block; color:var(--text-muted); margin-top:6px;">Shows bookings on or after this date.</small>
+            ${n ? '<button type="button" class="btn btn-outline btn-sm" style="width:100%; margin-top:12px;" onclick="clearBookingFilter()">✕ Clear filter</button>' : ''}
+          </div>
         </div>`;
+    }
+    function bookingFilterSummaryHtml(shown, total) {
+      if (!bookingFilterActive()) return '';
+      const F = BOOKING_FILTER, parts = [];
+      if (LIST_TAB_SERVICE === 'all' && F.services.length) parts.push(F.services.map(s => (FILTER_SERVICES.find(x => x[0] === s) || [s, s])[1]).join(', '));
+      if (F.from) parts.push((F.by === 'booked' ? 'Booked' : 'Travel') + ' from ' + F.from.split('-').reverse().join('-'));
+      return `<div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:-4px 0 12px; font-size:12.5px; color:var(--text-muted);">
+        <span class="badge badge-brand">Filter: ${htmlEscape(parts.join(' · '))}</span>
+        <span>Showing <b>${shown}</b> of ${total} bookings</span>
+        <button type="button" class="btn btn-outline btn-sm" onclick="clearBookingFilter()">✕ Clear</button></div>`;
     }
 
     function renderBookingsListPage(container, filterService = "all") {
@@ -1934,7 +1964,6 @@
       if (filterService === "visa") headerTitle = "Visa Consultancy Files";
 
       container.innerHTML = `
-        ${bookingFilterBarHtml(filterService, files.length, totalInTab)}
         ${statsHtml}
         <div class="actionbar">
           <div class="actionbar-title">
@@ -1942,11 +1971,13 @@
           </div>
           <div class="actionbar-tools">
             <input type="text" id="search-box" class="form-control" placeholder="Search client, mobile, ID..." style="width:250px;" oninput="filterBookingsTable(this.value)">
+            ${bookingFilterButtonHtml(filterService)}
             <button class="btn btn-primary" onclick="startNewBookingFlow('${filterService}')">+ New Booking</button>
             <button class="btn btn-outline" onclick="exportBookingsExcel()">Export Excel</button>
             <button class="btn btn-outline" onclick="exportBookingsPDF()">Export PDF</button>
           </div>
         </div>
+        ${bookingFilterSummaryHtml(files.length, totalInTab)}
 
         <div class="tbl-wrapper">
           <table id="bookings-table">
