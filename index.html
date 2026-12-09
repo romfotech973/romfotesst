@@ -1435,13 +1435,6 @@
     function dmcUnconverted(f) { return f.service === 'tour' && !!f.salesKnows && dmcCurOf(f) !== 'INR' && +f.dmcFx > 0 && !(+f.dmcInr > 0); }
     // Order: Operations approve the foreign DMC rate first, then Accounts convert it, then pay it.
     function dmcPending(f) { return dmcUnconverted(f) && !!f.opsApproved && !f.supplierPaid; }
-    // Only DMC payments (tour) and flight supplier payments need Operations approval.
-    // Everything else (other services, visa, hotel, other tour costs) goes straight to Accounts.
-    function needsOpsApproval(b) {
-      if (!b) return false;
-      if (b.service === 'tour') return !!(b.dmcName || +b.dmcNet > 0 || +b.dmcFx > 0);
-      return b.service === 'flight';
-    }
     function priceBaseInr(f) {
       if (f.service === 'other' && f.priceUnconfirmed) return 0;
       if (priceCur(f) !== 'INR') return +f.sellInr > 0 ? +f.sellInr : 0;
@@ -2396,7 +2389,7 @@
                 <div id="bf-sell-wrap" ${f.service === "other" && f.priceUnconfirmed ? 'style="display:none;"' : ''}>
                 <label>${f.service === "other" ? "Service Price *" : "Total Price to Client *"}</label>
                 <div style="display:flex; gap:6px; min-width:0;">
-                <input type="number" id="bf-sell" class="form-control" style="min-width:0; flex:1;" value="${(() => { const v = priceCur(f) !== 'INR' ? +f.sellFx : (f.parentId ? (+f.flightPrice || '') : (f.service === "tour" && f.baseSell != null ? +f.baseSell : (f.service === "other" && f.otherBase != null ? +f.otherBase : sellAmt))); return v ? v : ''; })()}" min="0" step="0.01" placeholder="Enter"${f.service === "other" ? ' oninput="updateOtherTotals()"' : ''}>
+                <input type="number" id="bf-sell" class="form-control" oninput="updateFlightMarkup()" style="min-width:0; flex:1;" value="${(() => { const v = priceCur(f) !== 'INR' ? +f.sellFx : (f.parentId ? (+f.flightPrice || '') : (f.service === "tour" && f.baseSell != null ? +f.baseSell : (f.service === "other" && f.otherBase != null ? +f.otherBase : sellAmt))); return v ? v : ''; })()}" min="0" step="0.01" placeholder="Enter"${f.service === "other" ? ' oninput="updateOtherTotals()"' : ''}>
                 ${curSelectHtml('bf-sell-cur', priceCur(f), f.service === "other" ? ' onchange="updateOtherTotals()"' : '')}
                 </div>
                 ${priceCur(f) !== 'INR' && +f.sellFx > 0 ? (+f.sellInr > 0
@@ -3000,19 +2993,11 @@
             </div>
             <div class="form-grid-3" style="margin-top:12px">
               <div class="form-group"><label>Booking Portal / Supplier</label><input id="bf-supplier" class="form-control" value="${htmlEscape(f.supplier || '')}" placeholder="Akbar, Riya, TBO..."></div>
-              <div class="form-group"><label>Net Fare / Supplier Cost (INR)</label><input id="bf-flightcost" type="number" min="0" step="0.01" class="form-control" value="${+f.cost || ''}"></div>
-              <div class="form-group"><label>Customer Care Officer (gave the ticket)</label><input id="bf-careofficer" class="form-control" value="${htmlEscape(f.careOfficer || '')}" placeholder="Name of the customer care officer"></div>
+              <div class="form-group"><label>Net Fare / Supplier Cost (INR)</label><input id="bf-flightcost" type="number" min="0" step="0.01" class="form-control" value="${+f.cost || ''}" oninput="updateFlightMarkup()"></div>
+              <div class="form-group"><label>Customer Name (C/O)</label><input id="bf-coname" class="form-control" value="${htmlEscape(f.coName || '')}" placeholder="Person this ticket is issued for"></div>
             </div>
-            ${(() => {
-              const price = f.parentId ? (+f.flightPrice || 0) : (+f.sell || 0);
-              const mk = price - (+f.cost || 0);
-              return `<div style="display:flex; gap:22px; flex-wrap:wrap; padding:10px 14px; margin-top:12px; background:#F8FAFC; border-radius:8px; font-size:13.5px;">
-                <span>Client price: <b>${formatINR(price)}</b></span>
-                <span>Supplier cost: <b>${can('seeCost') ? formatINR(f.cost) : 'Restricted'}</b></span>
-                ${can('seeMarkup') ? `<span>Markup: <b style="color:var(--conf);">${formatINR(mk)}</b></span>` : ''}
-              </div>`;
-            })()}
-            <div style="text-align:right; margin-top:12px;">
+            ${flightMarkupBoxHtml(f)}
+            <div style="text-align:right;">
               <button class="btn btn-primary btn-sm" onclick="saveFlightTicketing('${htmlEscape(f.id)}')">Update Ticketing Status</button>
             </div>
           </div>
@@ -3243,6 +3228,25 @@
     function saveFlightTicketing(fileId) {
       if (!requireBooking(fileId,'ticketing')) return;
       saveBookingChanges(fileId);
+    }
+
+    /* FLIGHT MARKUP: client price - net fare */
+    function flightMarkupText(sell, net, foreign) {
+      if (foreign) return 'Markup: enter the client price in INR to see it.';
+      const mk = (+sell || 0) - (+net || 0);
+      return `Total to client <b>${formatINR(sell)}</b> &minus; Net fare <b>${formatINR(net)}</b> = Markup <b style="color:${mk < 0 ? '#DC2626' : '#16A34A'};">${formatINR(mk)}</b>`;
+    }
+    function flightMarkupBoxHtml(f) {
+      const sell = f.parentId ? (+f.flightPrice || 0) : (+f.sell || 0);
+      return `<div id="bf-flight-markup" style="margin-top:12px; padding:10px 14px; background:#F0FDF4; border:1px solid #BBF7D0; border-radius:8px; font-size:13.5px;">${flightMarkupText(sell, +f.cost || 0, priceCur(f) !== 'INR')}</div>`;
+    }
+    function updateFlightMarkup() {
+      const box = document.getElementById('bf-flight-markup');
+      const costEl = document.getElementById('bf-flightcost');
+      if (!box || !costEl) return;
+      const sellEl = document.getElementById('bf-sell');
+      const f = DB.bookings.find(b => b.id === currentEditingFileId);
+      box.innerHTML = flightMarkupText(+(sellEl && sellEl.value) || 0, +costEl.value || 0, !!f && priceCur(f) !== 'INR');
     }
 
     /* VISA TRACKING SECTION */
@@ -3501,7 +3505,7 @@
         }
 
         if (has("bf-ticketno")) f.ticketNo = txt("bf-ticketno") || "";
-        if (has("bf-careofficer")) f.careOfficer = txt("bf-careofficer") || "";
+        if (has("bf-coname")) f.coName = txt("bf-coname") || "";
         if (has("bf-pnr")) f.pnr = txt("bf-pnr") || "";
         if (has("bf-faretype")) f.fareType = val("bf-faretype") || f.fareType || "portal";
         if (has("bf-ticketstatus")) {
@@ -3590,7 +3594,7 @@
         if (f.parentId) f.flightPrice = f.sell; // referred service: its price is added to the package total
       }
       if (!can('costing')) restore(['salesKnows','dmcName','dmcNet','cost','costPending','ourPrice','supplier','dmcCur','dmcFx','dmcInr','dmcRate']);
-      if (!can('ticketing')) restore(['ticketNo','pnr','fareType','ticketStatus','issueDate','careOfficer']);
+      if (!can('ticketing')) restore(['ticketNo','pnr','fareType','ticketStatus','issueDate','coName']);
       if (can('invoice')) {
         if (has('bf-inv')) f.invoiceNo=txt('bf-inv');
         if (has('bf-vyapar')) f.vyapar=document.getElementById('bf-vyapar').checked;
@@ -3690,7 +3694,7 @@
         if (dmcPending(b)) pricesToConvert.push({ b, kind: 'dmc', what: 'DMC net rate' + (b.dmcName ? ' · ' + b.dmcName : ''), amt: formatMoney(b.dmcFx, dmcCurOf(b)) });
       });
       const toPay = visibleBookings().filter(b => b.opsApproved && !b.supplierPaid && b.cost > 0);
-      const costsToApprove = visibleBookings().filter(b => !needsOpsApproval(b) && b.submitted && b.cost > 0 && !b.opsApproved && !b.supplierPaid);
+      const costsToApprove = visibleBookings().filter(b => (b.service === 'other' || b.service === 'flight') && b.submitted && b.cost > 0 && !b.opsApproved && !b.supplierPaid);
 
       container.innerHTML = `
         <div class="actionbar">
@@ -3851,7 +3855,7 @@
         <div class="sec-card">
           <div class="sec-head">
             <div class="sec-title">
-              <span class="badge badge-brand">3</span> Approve Costs (Accounts, no Operations step)
+              <span class="badge badge-brand">3</span> Approve Other Service &amp; Flight Costs
             </div>
             <span class="badge ${costsToApprove.length ? "badge-warning" : "badge-success"}">${costsToApprove.length} Waiting for Approval</span>
           </div>
@@ -3873,7 +3877,7 @@
                     <tr>
                       <td><a class="btn-link" onclick="openBookingFile('${htmlEscape(b.id)}')">${htmlEscape(b.id)}</a><br><small>${htmlEscape(b.owner || "")}</small></td>
                       <td><strong>${htmlEscape(b.client)}</strong></td>
-                      <td>${internalCostListHtml(b)}</td>
+                      <td>${b.service === 'other' ? internalCostListHtml(b) : '✈️ Flight net fare · ' + htmlEscape(b.supplier || b.dmcName || '—')}</td>
                       <td class="num font-weight-bold" style="color:var(--owed);">${formatINR(b.cost)}</td>
                       <td>${canApproveCost(b) ? `<button class="btn btn-success btn-sm" onclick="opsApprovePayment('${htmlEscape(b.id)}')">✓ Approve</button>` : '<span class="text-muted">Accounts only</span>'}</td>
                     </tr>
@@ -3908,7 +3912,7 @@
        ======================================================== */
     function renderSupplierPaymentsPage(container) {
       if (!requirePermission('supplierPayments')) return;
-      const waitingOps = visibleBookings().filter(b => b.submitted && needsOpsApproval(b) && (b.cost > 0 || dmcUnconverted(b)) && !b.opsApproved && !b.supplierPaid);
+      const waitingOps = visibleBookings().filter(b => b.submitted && (b.cost > 0 || dmcUnconverted(b)) && !b.opsApproved && !b.supplierPaid);
       const approvedToPay = visibleBookings().filter(b => b.opsApproved && !b.supplierPaid && (b.cost > 0 || dmcUnconverted(b)));
       const paidHistory = visibleBookings().filter(b => b.supplierPaid);
 
@@ -3946,11 +3950,11 @@
                       <td><strong>${htmlEscape(b.client)}</strong></td>
                       <td>${can("seeSupplier") ? htmlEscape(b.dmcName || b.supplier || "Supplier") : "Restricted"}</td>
                       <td class="num font-weight-bold">${can("seeCost") ? (dmcUnconverted(b) ? formatMoney(b.dmcFx, dmcCurOf(b)) : formatINR(b.cost)) : "Restricted"}</td>
-                      <td><span class="badge badge-warning">${needsOpsApproval(b) ? 'Awaiting Ops Approval' : 'Awaiting Accountant Approval'}</span>${b.service === 'other' ? internalCostListHtml(b) : ''}</td>
+                      <td><span class="badge badge-warning">${(b.service === 'other' || b.service === 'flight') ? 'Awaiting Accountant Approval' : 'Awaiting Ops Approval'}</span>${b.service === 'other' ? internalCostListHtml(b) : ''}</td>
                       <td>
                         ${canApproveCost(b) ? `
                           <button class="btn btn-success btn-sm" onclick="opsApprovePayment('${htmlEscape(b.id)}')">✓ Approve for Payment</button>
-                        ` : `<span class="text-muted">${needsOpsApproval(b) ? 'Operations Only' : 'Accounts Only'}</span>`}
+                        ` : `<span class="text-muted">${(b.service === 'other' || b.service === 'flight') ? 'Accounts Only' : 'Operations Only'}</span>`}
                       </td>
                     </tr>
                   `).join("") : '<tr><td colspan="6" style="text-align:center; padding:16px; color:var(--text-muted);">No payments waiting for approval.</td></tr>'}
@@ -4036,7 +4040,7 @@
     function canApproveCost(b) {
       if (!b) return false;
       if (isAdmin()) return true;
-      return needsOpsApproval(b) ? can('approve') : (can('payout') || can('verify'));
+      return (b.service === 'other' || b.service === 'flight') ? (can('payout') || can('verify')) : can('approve');
     }
     function internalCostListHtml(b) {
       const list = (b.extrasOn && Array.isArray(b.extraCharges)) ? b.extraCharges : [];
@@ -4047,7 +4051,7 @@
     function opsApprovePayment(fileId) {
       const record=loadData().bookings.find(b=>b.id===fileId);
       if (!record?.submitted || !(record.cost>0 || dmcUnconverted(record)) || record.opsApproved || record.supplierPaid) return;
-      if (!requireBooking(fileId) || !canApproveCost(record)) { alert(needsOpsApproval(record) ? 'Supplier payments are approved by Operations.' : 'This cost is approved by Accounts.'); return; }
+      if (!requireBooking(fileId) || !canApproveCost(record)) { alert((record.service === 'other' || record.service === 'flight') ? 'This cost is approved by Accounts.' : 'Supplier payments are approved by Operations.'); return; }
       refreshFromStorage();
       const b = DB.bookings.find(x => x.id === fileId);
       b.opsApproved = true;
