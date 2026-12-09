@@ -2065,7 +2065,7 @@
         return `
           <tr class="rowlink" onclick="openBookingFile('${htmlEscape(f.id)}')">
             <td><strong class="mono" style="color:var(--brand);">${htmlEscape(f.id)}</strong><br><small class="badge badge-muted">${svcLabel}</small></td>
-            <td><strong>${htmlEscape(f.client)}</strong><br><small class="mono text-muted">${htmlEscape(f.mobile)}</small></td>
+            <td><strong>${htmlEscape(f.client)}</strong><br><small class="mono text-muted">${htmlEscape(f.mobile)}</small>${f.careOfficer ? `<br><small style="color:var(--text-muted);">C/O: ${htmlEscape(f.careOfficer)}</small>` : ''}</td>
             <td>${htmlEscape(f.dest || f.country || (f.from ? f.from + " ➔ " + f.to : "—"))}</td>
             <td>${htmlEscape(f.start || f.depart || f.appt || "—")}</td>
             <td class="num"><strong>${inPkg ? '<small class="text-muted">in package</small>' : priceHtml(f)}</strong></td>
@@ -2654,6 +2654,19 @@
       DB.bookings.unshift(newRec);
       openBookingFile(id);
     }
+    // Keeps the flight markup box in step while the net fare or the total is typed.
+    function updateFlightMarkup() {
+      if (!document.getElementById('fl-markup-box')) return;
+      const total = +((document.getElementById('bf-sell') || {}).value) || 0;
+      const cost = +((document.getElementById('bf-flightcost') || {}).value) || 0;
+      const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+      set('fl-netfare-show', formatINR(cost));
+      set('fl-total-show', formatINR(total));
+      set('fl-markup-show', formatINR(total - cost));
+    }
+    document.addEventListener('input', e => {
+      if (e.target && (e.target.id === 'bf-sell' || e.target.id === 'bf-flightcost')) updateFlightMarkup();
+    });
     // A referred record, seen by the colleague who handles it: show only their ticket/service data.
     function referredView(f) { return !!f.parentId && !isAdmin() && !ownsBooking(f); }
     // ----- notification bell -----
@@ -3001,15 +3014,15 @@
             <div class="form-grid-3" style="margin-top:12px">
               <div class="form-group"><label>Booking Portal / Supplier</label><input id="bf-supplier" class="form-control" value="${htmlEscape(f.supplier || '')}" placeholder="Akbar, Riya, TBO..."></div>
               <div class="form-group"><label>Net Fare / Supplier Cost (INR)</label><input id="bf-flightcost" type="number" min="0" step="0.01" class="form-control" value="${+f.cost || ''}"></div>
-              <div class="form-group"><label>Customer Care Officer (gave the ticket)</label><input id="bf-careofficer" class="form-control" value="${htmlEscape(f.careOfficer || '')}" placeholder="Name of the customer care officer"></div>
+              <div class="form-group"><label>Customer (C/O)</label><input id="bf-careofficer" class="form-control" value="${htmlEscape(f.careOfficer || '')}" placeholder="Customer care officer name"></div>
             </div>
             ${(() => {
               const price = f.parentId ? (+f.flightPrice || 0) : (+f.sell || 0);
               const mk = price - (+f.cost || 0);
-              return `<div style="display:flex; gap:22px; flex-wrap:wrap; padding:10px 14px; margin-top:12px; background:#F8FAFC; border-radius:8px; font-size:13.5px;">
-                <span>Client price: <b>${formatINR(price)}</b></span>
-                <span>Supplier cost: <b>${can('seeCost') ? formatINR(f.cost) : 'Restricted'}</b></span>
-                ${can('seeMarkup') ? `<span>Markup: <b style="color:var(--conf);">${formatINR(mk)}</b></span>` : ''}
+              return `<div id="fl-markup-box" style="display:flex; gap:22px; flex-wrap:wrap; padding:10px 14px; margin-top:12px; background:#F8FAFC; border-radius:8px; font-size:13.5px;">
+                <span>Net fare: <b id="fl-netfare-show">${can('seeCost') ? formatINR(f.cost) : 'Restricted'}</b></span>
+                <span>Total to client: <b id="fl-total-show">${formatINR(price)}</b></span>
+                ${can('seeMarkup') ? `<span>Total − Net fare = Markup: <b id="fl-markup-show" style="color:var(--conf);">${formatINR(mk)}</b></span>` : ''}
               </div>`;
             })()}
             <div style="text-align:right; margin-top:12px;">
@@ -3297,7 +3310,7 @@
       const _svcLabel = (f.service === "tour" ? "Tour" : f.service === "flight" ? "Flight" : f.service === "hotel" ? "Hotel" : f.service === "visa" ? "Visa" : "Other Service");
       const _dmcPart = (f.service === "tour" && f.salesKnows && f.dmcName) ? ("DMC: " + f.dmcName + (f.dmcNet ? (" · Net: " + formatINR(f.dmcNet)) : "")) : "";
       const _dmcCol = (f.service === "tour" && f.salesKnows && f.dmcName) ? (f.dmcName + (f.dmcNet ? (" · " + formatINR(f.dmcNet)) : "")) : "";
-      const _detail = [f.client, _svcLabel, (f.service === "other" ? f.what : ""), (f.service === "tour" ? f.dest : ""), (f.service === "flight" ? ((f.from||"") + (f.to ? ("-"+f.to) : "")) : ""), _dmcPart].filter(Boolean).join(" · ");
+      const _detail = [f.client, (f.careOfficer ? "C/O: " + f.careOfficer : ""), _svcLabel, (f.service === "other" ? f.what : ""), (f.service === "tour" ? f.dest : ""), (f.service === "flight" ? ((f.from||"") + (f.to ? ("-"+f.to) : "")) : ""), _dmcPart].filter(Boolean).join(" · ");
       return { detail: _detail, dmc: _dmcCol };
     }
 
