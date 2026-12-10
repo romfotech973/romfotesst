@@ -1845,11 +1845,23 @@
        Services (Package / Ticket / Visa / Other) and one "From" date.
        The KPI cards, the table, search and Excel/PDF exports all use the filtered list. */
     const FILTER_SERVICES = [['tour', 'Package'], ['flight', 'Ticket'], ['visa', 'Visa'], ['other', 'Other Service']];
-    let BOOKING_FILTER = { services: [], pay: 'all', date: '' };
+    let BOOKING_FILTER = { services: [], pay: 'all', date: '', month: '' };
     let BOOKING_FILTER_OPEN = false;
     let LIST_TAB_SERVICE = 'all';
     function bookingTravelDate(b) { return b.start || b.depart || b.appt || b.date || b.checkin || ''; }
     function bookingCreatedDate(b) { return b.createdAt ? String(b.createdAt).slice(0, 10) : ''; }
+    // Accountants see every month and can pick one. Everyone else sees only the current month's bookings.
+    function isAccountantView() { return currentRole === 'accounts'; }
+    function currentMonthKey() { return localDate().slice(0, 7); }
+    function bookingMonthKey(b) { return (bookingCreatedDate(b) || String(bookingTravelDate(b)).slice(0, 10)).slice(0, 7); }
+    function monthLabel(key) {
+      const [y, m] = String(key).split('-').map(Number);
+      return new Date(y, m - 1, 1).toLocaleString('en-GB', { month: 'long', year: 'numeric' });
+    }
+    function monthScope(files) {
+      if (isAccountantView()) return BOOKING_FILTER.month ? files.filter(b => bookingMonthKey(b) === BOOKING_FILTER.month) : files;
+      return files.filter(b => bookingMonthKey(b) === currentMonthKey());
+    }
     // Pending amount: 'pending' = balance still to collect, 'paid' = nothing left to collect.
     function applyBookingFilter(files) {
       const F = BOOKING_FILTER;
@@ -1867,11 +1879,11 @@
     function listedBookings() {
       let files = visibleBookings();
       if (LIST_TAB_SERVICE !== 'all') files = files.filter(f => f.service === LIST_TAB_SERVICE);
-      return applyBookingFilter(files);
+      return applyBookingFilter(monthScope(files));
     }
     function bookingFilterCount() {
       const F = BOOKING_FILTER;
-      return (LIST_TAB_SERVICE === 'all' && F.services.length ? 1 : 0) + (F.date ? 1 : 0) + (F.pay !== 'all' ? 1 : 0);
+      return (LIST_TAB_SERVICE === 'all' && F.services.length ? 1 : 0) + (F.date ? 1 : 0) + (F.pay !== 'all' ? 1 : 0) + (isAccountantView() && F.month ? 1 : 0);
     }
     function bookingFilterActive() { return bookingFilterCount() > 0; }
     function toggleFilterService(svc, on) {
@@ -1882,7 +1894,7 @@
     }
     function setBookingFilter(key, value) { BOOKING_FILTER[key] = value; renderMain(); }
     function clearBookingFilter() {
-      BOOKING_FILTER = { services: [], pay: 'all', date: '' };
+      BOOKING_FILTER = { services: [], pay: 'all', date: '', month: '' };
       renderMain();
     }
     function toggleBookingFilterPanel(ev) {
@@ -1915,6 +1927,10 @@
                 <input type="checkbox" class="flt-svc" value="${v}" ${F.services.includes(v) ? 'checked' : ''} onchange="toggleFilterService('${v}', this.checked)"> ${label}
               </label>`).join('')}
             <small style="display:block; color:var(--text-muted); margin:2px 0 12px;">Nothing ticked = all services</small>` : ''}
+            ${isAccountantView() ? `
+            <b style="display:block; font-size:12.5px; margin-bottom:6px; color:var(--brand);">Month</b>
+            <input type="month" id="flt-month" class="form-control" value="${htmlEscape(F.month)}" title="Show bookings made in this month" onchange="setBookingFilter('month', this.value)">
+            <small style="display:block; color:var(--text-muted); margin:4px 0 12px;">Empty = all months</small>` : ''}
             <b style="display:block; font-size:12.5px; margin-bottom:6px; color:var(--brand);">Travel date</b>
             <input type="date" id="flt-date" class="form-control" min="1900-01-01" max="9999-12-31" value="${htmlEscape(F.date)}" title="Show bookings travelling on this date" onchange="setBookingFilter('date', this.value)">
             <b style="display:block; font-size:12.5px; margin:12px 0 6px; color:var(--brand);">Pending amount</b>
@@ -1928,8 +1944,10 @@
         </div>`;
     }
     function bookingFilterSummaryHtml(shown, total) {
-      if (!bookingFilterActive()) return '';
+      if (!bookingFilterActive() && isAccountantView()) return '';
       const F = BOOKING_FILTER, parts = [];
+      if (!isAccountantView()) parts.push('Only ' + monthLabel(currentMonthKey()) + ' bookings');
+      if (isAccountantView() && F.month) parts.push('Made in ' + monthLabel(F.month));
       if (LIST_TAB_SERVICE === 'all' && F.services.length) parts.push(F.services.map(s => (FILTER_SERVICES.find(x => x[0] === s) || [s, s])[1]).join(', '));
       const dmy = d => d.split('-').reverse().join('-');
       if (F.date) parts.push('Travel ' + dmy(F.date));
@@ -1937,7 +1955,7 @@
       return `<div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:-4px 0 12px; font-size:12.5px; color:var(--text-muted);">
         <span class="badge badge-brand">Filter: ${htmlEscape(parts.join(' · '))}</span>
         <span>Showing <b>${shown}</b> of ${total} bookings</span>
-        <button type="button" class="btn btn-outline btn-sm" onclick="clearBookingFilter()">✕ Clear</button></div>`;
+        ${bookingFilterActive() ? '<button type="button" class="btn btn-outline btn-sm" onclick="clearBookingFilter()">✕ Clear</button>' : ''}</div>`;
     }
 
     // A referred record's price is already inside its package total. When the package is in the same list,
