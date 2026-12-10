@@ -1850,7 +1850,7 @@
     let LIST_TAB_SERVICE = 'all';
     function bookingTravelDate(b) { return b.start || b.depart || b.appt || b.date || b.checkin || ''; }
     function bookingCreatedDate(b) { return b.createdAt ? String(b.createdAt).slice(0, 10) : ''; }
-    // Accountants see every month and can pick one. Everyone else sees only the current month's bookings.
+    // Accountants and admin see every month; accountants can pick one. Everyone else sees only the current month.
     function isAccountantView() { return currentRole === 'accounts'; }
     function currentMonthKey() { return localDate().slice(0, 7); }
     function bookingMonthKey(b) { return (bookingCreatedDate(b) || String(bookingTravelDate(b)).slice(0, 10)).slice(0, 7); }
@@ -1860,6 +1860,7 @@
     }
     function monthScope(files) {
       if (isAccountantView()) return BOOKING_FILTER.month ? files.filter(b => bookingMonthKey(b) === BOOKING_FILTER.month) : files;
+      if (isAdmin()) return files;
       return files.filter(b => bookingMonthKey(b) === currentMonthKey());
     }
     // Pending amount: 'pending' = balance still to collect, 'paid' = nothing left to collect.
@@ -1944,9 +1945,9 @@
         </div>`;
     }
     function bookingFilterSummaryHtml(shown, total) {
-      if (!bookingFilterActive() && isAccountantView()) return '';
+      if (!bookingFilterActive() && (isAccountantView() || isAdmin())) return '';
       const F = BOOKING_FILTER, parts = [];
-      if (!isAccountantView()) parts.push('Only ' + monthLabel(currentMonthKey()) + ' bookings');
+      if (!isAccountantView() && !isAdmin()) parts.push('Only ' + monthLabel(currentMonthKey()) + ' bookings');
       if (isAccountantView() && F.month) parts.push('Made in ' + monthLabel(F.month));
       if (LIST_TAB_SERVICE === 'all' && F.services.length) parts.push(F.services.map(s => (FILTER_SERVICES.find(x => x[0] === s) || [s, s])[1]).join(', '));
       const dmy = d => d.split('-').reverse().join('-');
