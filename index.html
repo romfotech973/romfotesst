@@ -2458,6 +2458,7 @@
                     <th>UTR / Transaction Ref</th>
                     <th>Collected By</th>
                     <th>Bank Verification</th>
+                    <th></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2476,8 +2477,14 @@
                           ` : '<span class="badge badge-warning">Awaiting Accounts Check</span>'}
                         `}
                       </td>
+                      <td style="white-space:nowrap;">
+                        ${can('receipts') ? `
+                          <button type="button" class="btn btn-outline btn-sm" title="Correct this payment" onclick="openEditPayment('${htmlEscape(f.id)}', ${i})">✏️ Edit</button>
+                          ${(!r.verified || can('verify')) ? `<button type="button" class="btn btn-outline btn-sm" style="color:#DC2626;" title="Delete this payment" onclick="deletePayment('${htmlEscape(f.id)}', ${i})">🗑</button>` : ''}
+                        ` : ''}
+                      </td>
                     </tr>
-                  `).join("") : '<tr><td colspan="6" style="text-align:center; padding:16px; color:var(--text-muted);">No payment entries yet. Add advance below.</td></tr>'}
+                  `).join("") : '<tr><td colspan="7" style="text-align:center; padding:16px; color:var(--text-muted);">No payment entries yet. Add advance below.</td></tr>'}
                 </tbody>
               </table>
             </div>
@@ -2485,24 +2492,9 @@
             <!-- Add Payment Form -->
             <div style="background:#F8FAFC; padding:12px; border-radius:var(--radius-sm); border:1px solid var(--border);${f.parentId ? 'display:none;' : ''}">
               <b style="display:block; margin-bottom:8px; font-size:12px; color:var(--brand);">+ Record Client Payment / Advance:</b>
-              <div class="form-grid-5">
-                <input type="date" id="new-pay-date" class="form-control" value="${localDate()}">
-                <div style="display:flex; gap:6px; min-width:0;">
-                  <input type="number" id="new-pay-amt" class="form-control" placeholder="Amount" style="min-width:0; flex:1;">
-                  <select id="new-pay-cur" class="form-control" title="Currency" style="width:84px; flex:0 0 84px; padding-left:8px; padding-right:4px;">
-                    ${CURRENCIES.map(c => `<option value="${c}">${c}</option>`).join('')}
-                  </select>
-                </div>
-                <select id="new-pay-mode" class="form-control">
-                  <option>UPI / GPay</option>
-                  <option>Bank Transfer (IMPS/NEFT)</option>
-                  <option>Cash</option>
-                  <option>Card / POS Machine</option>
-                </select>
-                <input type="text" id="new-pay-ref" class="form-control" placeholder="UTR / Ref Number">
-                <input type="text" id="new-pay-by" class="form-control" placeholder="Collected By" value="${htmlEscape(currentUser)}">
-              </div>
-              <div style="margin-top:10px; text-align:right; font-size:12px; color:#64748B;">Enter the amount above, then click <b>💾 Save All Changes</b> to record this payment.</div>
+              <div id="pay-rows">${paymentRowHtml('', false)}</div>
+              <div style="margin-top:8px;"><button type="button" class="btn btn-outline btn-sm" onclick="addPaymentRow()">+ Add another payment</button></div>
+              <div style="margin-top:10px; text-align:right; font-size:12px; color:#64748B;">Enter one or more payments above, then click <b>💾 Save All Changes</b> to record them all. Received and pending amounts update automatically.</div>
             </div>
           </div>
         </div>
@@ -2590,16 +2582,15 @@
     }
     function openFlightRequestModal(pkgId) {
       if (!requirePermission('create')) return;
-      const options = colleagueOptionsHtml('');
-      if (!options) { alert('There is no other approved sales colleague to refer this to yet.'); return; }
+      const options = '<option value="__self">🙋 Myself (I will do it)</option>' + colleagueOptionsHtml('');
       const wrap = document.createElement('div');
       wrap.id = 'flight-request-modal';
       wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.5); z-index:410; display:flex; align-items:center; justify-content:center; padding:16px;';
       wrap.innerHTML = `
         <form id="flight-request-form" style="background:#fff; border-radius:14px; max-width:440px; width:100%; padding:24px; box-shadow:0 20px 60px rgba(0,0,0,0.3);">
           <b style="display:block; font-size:17px; margin-bottom:4px;">Add flight or service for this package</b>
-          <p style="font-size:13px; color:#64748B; margin:0 0 16px;">Choose the colleague who will do it. They get a notification.</p>
-          <div class="form-group"><label for="fr-user">Refer to (sales colleague) *</label>
+          <p style="font-size:13px; color:#64748B; margin:0 0 16px;">Choose a colleague (they get a notification) or choose Myself to do it right away.</p>
+          <div class="form-group"><label for="fr-user">Who will do it? *</label>
             <select id="fr-user" class="form-control" required><option value="" disabled selected>Select colleague</option>${options}</select></div>
           <div class="form-group"><label for="fr-service">What should they do? *</label>
             <select id="fr-service" class="form-control"><option value="flight" selected>✈️ Book a flight / ticket</option><option value="other">🧾 Other service</option></select></div>
@@ -2629,17 +2620,26 @@
       const pkg = DB.bookings.find(b => b.id === pkgId);
       if (!pkg) return;
       if (PENDING_NEW_BOOKING && PENDING_NEW_BOOKING.id === pkgId) { alert('Save the package first, then add a flight.'); return; }
-      const colleague = loadUsers().find(u => u.username === toUsername && u.role === 'sales' && u.active !== false);
-      if (!colleague || colleague.username === currentUsername) { alert('Choose a sales colleague (not yourself).'); return; }
+      const self = toUsername === '__self';
+      const colleague = self ? { username: currentUsername, name: currentUser }
+        : loadUsers().find(u => u.username === toUsername && u.role === 'sales' && u.active !== false);
+      if (!colleague || (!self && colleague.username === currentUsername)) { alert('Choose Myself or a sales colleague.'); return; }
       if (currentEditingFileId === pkgId) { try { saveFormValuesToRecord(pkg); } catch (_) {} }
       pkg.flightRequests = (pkg.flightRequests || []).concat([{
-        id: 'FR' + Date.now(), to: colleague.username, toName: colleague.name || colleague.username,
+        id: 'FR' + Date.now(), to: colleague.username, toName: (colleague.name || colleague.username) + (self ? ' (myself)' : ''),
+        self: self,
         service: service === 'other' ? 'other' : 'flight',
         note: String(note || '').trim().slice(0, 300), by: currentUsername, byName: currentUser,
         at: localDate(), status: 'waiting', flightId: null
       }]);
-      addLog(currentUser, ROLES[currentRole].label, pkg.id, service === 'other' ? 'Service requested' : 'Flight requested', 'Referred to ' + (colleague.name || colleague.username) + (note ? ' · ' + String(note).trim() : ''));
+      addLog(currentUser, ROLES[currentRole].label, pkg.id, service === 'other' ? 'Service requested' : 'Flight requested', (self ? 'Doing it myself' : 'Referred to ' + (colleague.name || colleague.username)) + (note ? ' · ' + String(note).trim() : ''));
       if (!saveData()) return;
+      if (self) {
+        // Doing it yourself: open the pre-filled form straight away.
+        const reqId = pkg.flightRequests[pkg.flightRequests.length - 1].id;
+        startFlightWork(pkg.id, reqId);
+        return;
+      }
       renderMain();
       showToast('Request sent to ' + (colleague.name || colleague.username));
     }
@@ -2705,7 +2705,7 @@
       panel.innerHTML = items.length
         ? '<b style="display:block; margin-bottom:6px;">Flight requests for you</b>' + items.map(({ p, r }) => `
             <div style="border-top:1px solid var(--border); padding:8px 0;">
-              <div style="font-size:13.5px;"><b>${htmlEscape(r.byName || r.by)}</b> asked you to book a ${r.service === 'other' ? 'service' : 'flight'} for <b>${htmlEscape(p.client || '')}</b> <small>(${htmlEscape(p.id)})</small></div>
+              <div style="font-size:13.5px;">${r.self ? '<b>You</b> are doing a ' + (r.service === 'other' ? 'service' : 'flight') + ' yourself for <b>' : '<b>' + htmlEscape(r.byName || r.by) + '</b> asked you to book a ' + (r.service === 'other' ? 'service' : 'flight') + ' for <b>'}${htmlEscape(p.client || '')}</b> <small>(${htmlEscape(p.id)})</small></div>
               ${r.note ? `<small style="color:var(--text-muted);">${htmlEscape(r.note)}</small><br>` : ''}
               <button type="button" class="btn btn-primary btn-sm" style="margin-top:6px;" onclick="startFlightWork('${htmlEscape(p.id)}','${htmlEscape(r.id)}')">Start work</button>
             </div>`).join('')
@@ -3333,27 +3333,151 @@
       return { detail: _detail, dmc: _dmcCol };
     }
 
+    // One line of the "Record Client Payment" form. The first line keeps the original ids; extra lines get a number.
+    let PAY_ROW_SEQ = 1;
+    function paymentRowHtml(suffix, removable) {
+      const sfx = suffix ? '-' + suffix : '';
+      return `<div class="form-grid-5 pay-row" style="${suffix ? 'margin-top:8px;' : ''}">
+        <input type="date" id="new-pay-date${sfx}" class="form-control np-date" value="${localDate()}">
+        <div style="display:flex; gap:6px; min-width:0;">
+          <input type="number" id="new-pay-amt${sfx}" class="form-control np-amt" placeholder="Amount" style="min-width:0; flex:1;">
+          <select id="new-pay-cur${sfx}" class="form-control np-cur" title="Currency" style="width:84px; flex:0 0 84px; padding-left:8px; padding-right:4px;">
+            ${CURRENCIES.map(c => `<option value="${c}">${c}</option>`).join('')}
+          </select>
+        </div>
+        <select id="new-pay-mode${sfx}" class="form-control np-mode">
+          <option>UPI / GPay</option>
+          <option>Bank Transfer (IMPS/NEFT)</option>
+          <option>Cash</option>
+          <option>Card / POS Machine</option>
+        </select>
+        <input type="text" id="new-pay-ref${sfx}" class="form-control np-ref" placeholder="UTR / Ref Number">
+        <div style="display:flex; gap:6px; min-width:0;">
+          <input type="text" id="new-pay-by${sfx}" class="form-control np-by" placeholder="Collected By" value="${htmlEscape(currentUser)}" style="min-width:0; flex:1;">
+          ${removable ? '<button type="button" class="btn btn-outline btn-sm" title="Remove this line" onclick="removePaymentRow(this)">✕</button>' : ''}
+        </div>
+      </div>`;
+    }
+    function addPaymentRow() {
+      const box = document.getElementById('pay-rows');
+      if (!box) return;
+      box.insertAdjacentHTML('beforeend', paymentRowHtml(String(++PAY_ROW_SEQ), true));
+    }
+    function removePaymentRow(btn) {
+      const row = btn && btn.closest ? btn.closest('.pay-row') : null;
+      if (row) row.remove();
+    }
+
+    // Saves every filled payment line (a client may pay in several parts at once).
     function commitPendingPayment(f) {
       if (!can('receipts')) return false;
-      const amtEl = document.getElementById("new-pay-amt");
-      const amt = amtEl ? (+amtEl.value || 0) : 0;
-      if (!Number.isFinite(amt) || amt <= 0) return false;
-      const dateEl = document.getElementById("new-pay-date");
-      const modeEl = document.getElementById("new-pay-mode");
-      const refEl = document.getElementById("new-pay-ref");
-      const byEl = document.getElementById("new-pay-by");
-      const date = dateEl ? dateEl.value : localDate();
-      if (!date) { alert("Enter the payment date before recording a receipt."); return false; }
-      const mode = modeEl ? modeEl.value : "Cash";
-      const ref = refEl ? refEl.value.trim() : "";
-      const collectedBy = (byEl ? byEl.value.trim() : "") || currentUser;
-      const curEl = document.getElementById("new-pay-cur");
-      const currency = curEl && CURRENCIES.includes(curEl.value) ? curEl.value : 'INR';
-      const rec = { date, amount: amt, mode, ref, by: collectedBy, verified: can("verify") };
-      if (currency !== 'INR') rec.currency = currency;
-      f.receipts.push(rec);
-      addLog(currentUser, ROLES[currentRole].label, f.id, "Client payment added", `${formatMoney(amt, currency)}${currency !== 'INR' ? ' (awaiting INR conversion)' : ''} - ${mode}${ref ? (" - " + ref) : ""} (Collected by: ${collectedBy})`);
+      const recs = [];
+      const rows = Array.from(document.querySelectorAll('#pay-rows .pay-row'));
+      for (const row of rows) {
+        const q = c => row.querySelector('.' + c);
+        const amt = q('np-amt') ? (+q('np-amt').value || 0) : 0;
+        if (!Number.isFinite(amt) || amt <= 0) continue;
+        const date = q('np-date') ? q('np-date').value : localDate();
+        if (!date) { alert("Enter the payment date before recording a receipt."); return false; }
+        const mode = q('np-mode') ? q('np-mode').value : "Cash";
+        const ref = q('np-ref') ? q('np-ref').value.trim() : "";
+        const collectedBy = (q('np-by') ? q('np-by').value.trim() : "") || currentUser;
+        const currency = q('np-cur') && CURRENCIES.includes(q('np-cur').value) ? q('np-cur').value : 'INR';
+        const rec = { date, amount: amt, mode, ref, by: collectedBy, verified: can("verify") };
+        if (currency !== 'INR') rec.currency = currency;
+        recs.push(rec);
+      }
+      if (!recs.length) return false;
+      recs.forEach(rec => {
+        const currency = rec.currency || 'INR';
+        f.receipts.push(rec);
+        addLog(currentUser, ROLES[currentRole].label, f.id, "Client payment added", `${formatMoney(rec.amount, currency)}${currency !== 'INR' ? ' (awaiting INR conversion)' : ''} - ${rec.mode}${rec.ref ? (" - " + rec.ref) : ""} (Collected by: ${rec.by})`);
+      });
       return true;
+    }
+
+    // Correct a payment entered by mistake. Received and pending amounts are recalculated on save.
+    function openEditPayment(fileId, idx) {
+      if (!requireBooking(fileId, 'receipts')) return;
+      const f = DB.bookings.find(b => b.id === fileId);
+      const r = f && f.receipts[idx];
+      if (!r) return;
+      const cur = receiptCur(r);
+      const modes = ['UPI / GPay', 'Bank Transfer (IMPS/NEFT)', 'Cash', 'Card / POS Machine'];
+      if (r.mode && !modes.includes(r.mode)) modes.push(r.mode);
+      const wrap = document.createElement('div');
+      wrap.id = 'edit-payment-modal';
+      wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.5); z-index:410; display:flex; align-items:center; justify-content:center; padding:16px;';
+      wrap.innerHTML = `
+        <form id="edit-payment-form" style="background:#fff; border-radius:14px; max-width:440px; width:100%; padding:24px; box-shadow:0 20px 60px rgba(0,0,0,0.3);">
+          <b style="display:block; font-size:17px; margin-bottom:4px;">✏️ Edit payment</b>
+          <p style="font-size:13px; color:#64748B; margin:0 0 14px;">${htmlEscape(f.id)}${can('verify') ? '' : ' · After a change, Accounts will check this payment again.'}</p>
+          <div class="form-group"><label for="ep-date">Date</label><input type="date" id="ep-date" class="form-control" value="${htmlEscape(r.date || '')}" required></div>
+          <div class="form-group"><label for="ep-amt">Amount (${htmlEscape(cur)})</label><input type="number" id="ep-amt" class="form-control" min="0.01" step="0.01" value="${receiptOrigAmt(r)}" required></div>
+          <div class="form-group"><label for="ep-mode">Payment mode</label><select id="ep-mode" class="form-control">${modes.map(m => `<option${m === r.mode ? ' selected' : ''}>${htmlEscape(m)}</option>`).join('')}</select></div>
+          <div class="form-group"><label for="ep-ref">UTR / Ref number</label><input id="ep-ref" class="form-control" value="${htmlEscape(r.ref || '')}"></div>
+          <div class="form-group"><label for="ep-by">Collected by</label><input id="ep-by" class="form-control" value="${htmlEscape(r.by || '')}"></div>
+          <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:12px;">
+            <button type="button" class="btn btn-outline" id="ep-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="ep-save">Save payment</button>
+          </div>
+        </form>`;
+      document.body.appendChild(wrap);
+      const close = () => wrap.remove();
+      wrap.querySelector('#ep-cancel').onclick = close;
+      wrap.addEventListener('click', e => { if (e.target === wrap) close(); });
+      wrap.querySelector('#edit-payment-form').onsubmit = e => {
+        e.preventDefault();
+        const v = {
+          date: wrap.querySelector('#ep-date').value, amount: wrap.querySelector('#ep-amt').value,
+          mode: wrap.querySelector('#ep-mode').value, ref: wrap.querySelector('#ep-ref').value, by: wrap.querySelector('#ep-by').value
+        };
+        close();
+        saveEditedPayment(fileId, idx, v);
+      };
+    }
+    function saveEditedPayment(fileId, idx, v) {
+      if (!requireBooking(fileId, 'receipts')) return;
+      refreshFromStorage();
+      const f = DB.bookings.find(b => b.id === fileId);
+      const r = f && f.receipts[idx];
+      if (!r) return;
+      const amount = +v.amount;
+      if (!Number.isFinite(amount) || amount <= 0) { alert('Enter a valid payment amount.'); return; }
+      if (!v.date) { alert('Enter the payment date.'); return; }
+      try { saveFormValuesToRecord(f); } catch (e) {}
+      const cur = receiptCur(r), before = receiptOrigAmt(r);
+      r.date = v.date; r.amount = amount; r.mode = v.mode; r.ref = String(v.ref || '').trim();
+      r.by = String(v.by || '').trim() || r.by || currentUser;
+      if (amount !== before && cur !== 'INR') { delete r.inrAmount; delete r.rate; } // Accounts converts the new amount again
+      r.verified = can('verify'); // a changed payment is checked in the bank again
+      addLog(currentUser, ROLES[currentRole].label, f.id, 'Client payment edited', `${formatMoney(before, cur)} → ${formatMoney(amount, cur)} - ${r.mode}${r.ref ? ' - ' + r.ref : ''}`);
+      saveData();
+      renderMain();
+      showToast('Payment updated. Received and pending amounts recalculated.');
+    }
+    async function deletePayment(fileId, idx) {
+      if (!requireBooking(fileId, 'receipts')) return;
+      const f0 = DB.bookings.find(b => b.id === fileId);
+      const r0 = f0 && f0.receipts[idx];
+      if (!r0) return;
+      if (r0.verified && !can('verify')) { alert('This payment is already verified in the bank. Ask Accounts to change it.'); return; }
+      const ok = await dangerConfirm({
+        title: 'Delete this payment?',
+        html: `<p>${htmlEscape(formatMoney(receiptOrigAmt(r0), receiptCur(r0)))} on ${htmlEscape(r0.date || '')} (${htmlEscape(r0.mode || '')}) will be removed. Received and pending amounts are recalculated.</p>`,
+        confirmLabel: 'Yes, delete payment'
+      });
+      if (!ok) return;
+      refreshFromStorage();
+      const f = DB.bookings.find(b => b.id === fileId);
+      const r = f && f.receipts[idx];
+      if (!r) return;
+      try { saveFormValuesToRecord(f); } catch (e) {}
+      f.receipts.splice(idx, 1);
+      addLog(currentUser, ROLES[currentRole].label, f.id, 'Client payment deleted', `${formatMoney(receiptOrigAmt(r), receiptCur(r))} - ${r.mode || ''}${r.ref ? ' - ' + r.ref : ''}`);
+      saveData();
+      renderMain();
+      showToast('Payment deleted. Totals recalculated.');
     }
 
     function validateBooking(f) {
@@ -4661,7 +4785,7 @@
         if (id.indexOf('bf-doc-') === 0) return;
         const isBfField = id.indexOf('bf-') === 0;
         const isPaxName = t.classList && t.classList.contains('bf-pax-name');
-        const isPayAmt = (id === 'new-pay-amt');
+        const isPayAmt = (id === 'new-pay-amt') || !!(t.classList && t.classList.contains('np-amt'));
         const isExtra = t.classList && t.classList.contains('bf-extra');
         if (isBfField || isPaxName || isPayAmt || isExtra) __bookingDirty = true;
       }, true);
