@@ -1673,6 +1673,8 @@
         <form id="my-account-form" style="background:#fff; border-radius:14px; max-width:440px; width:100%; padding:24px; box-shadow:0 20px 60px rgba(0,0,0,0.3); max-height:90dvh; overflow:auto;">
           <b style="display:block; font-size:17px; margin-bottom:4px;">👤 My Account</b>
           <p style="font-size:13px; color:#64748B; margin:0 0 16px;">${htmlEscape(me.name || me.username)} · ${htmlEscape(ROLES[me.role].label)}</p>
+          <div style="margin:0 0 14px;"><button type="button" class="btn btn-outline btn-sm" id="acc-prev-months">📅 Previous months</button>
+            <small style="color:#64748B; margin-left:6px;">Your past months' bookings and totals</small></div>
           <div class="form-group"><label for="acc-name">Full name</label>
             <input id="acc-name" class="form-control" autocomplete="name" maxlength="100" value="${htmlEscape(me.name || '')}" required></div>
           <div class="form-group"><label for="acc-username">Username</label>
@@ -1693,10 +1695,72 @@
       document.body.appendChild(wrap);
       const close = () => wrap.remove();
       wrap.querySelector('#acc-cancel').onclick = close;
+      wrap.querySelector('#acc-prev-months').onclick = () => { close(); openPreviousMonths(); };
       wrap.addEventListener('click', e => { if (e.target === wrap) close(); });
       wrap.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
       wrap.querySelector('#my-account-form').onsubmit = e => { e.preventDefault(); saveMyAccount(); };
       setTimeout(() => wrap.querySelector(owner ? '#acc-newpass' : '#acc-username').focus(), 0);
+    }
+
+    // Past months for the signed-in person: totals per month, and the bookings of the month picked.
+    function previousMonthStats(list) {
+      const money = moneyRecords(list);
+      const sold = money.reduce((a, f) => a + (+f.sell || 0), 0);
+      const recv = money.reduce((a, f) => a + (f.receipts || []).reduce((x, r) => x + receiptAmt(r), 0), 0);
+      const pend = money.reduce((a, f) => a + balanceInfo(f).inr, 0);
+      const cost = list.reduce((a, f) => a + (+f.cost || 0), 0);
+      return { n: money.length, sold, recv, pend, markup: sold - cost };
+    }
+    function openPreviousMonths(selectedKey) {
+      const old = document.getElementById('prev-months-modal'); if (old) old.remove();
+      const cur = currentMonthKey();
+      const byMonth = {};
+      visibleBookings().forEach(b => { const k = bookingMonthKey(b); if (k && k < cur) (byMonth[k] = byMonth[k] || []).push(b); });
+      const keys = Object.keys(byMonth).sort().reverse();
+      const showMk = can('seeMarkup');
+      const sel = selectedKey && byMonth[selectedKey] ? selectedKey : '';
+      const wrap = document.createElement('div');
+      wrap.id = 'prev-months-modal';
+      wrap.setAttribute('role', 'dialog'); wrap.setAttribute('aria-modal', 'true');
+      wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.5); z-index:400; display:flex; align-items:center; justify-content:center; padding:16px;';
+      const rows = keys.map(k => {
+        const s = previousMonthStats(byMonth[k]);
+        return `<tr class="rowlink pm-row" data-month="${k}" style="${k === sel ? 'background:#EFF6FF;' : ''}" onclick="openPreviousMonths('${k}')">
+          <td><b>${htmlEscape(monthLabel(k))}</b></td><td class="num">${s.n}</td><td class="num">${formatINR(s.sold)}</td>
+          <td class="num" style="color:var(--success);">${formatINR(s.recv)}</td><td class="num" style="color:var(--warning);">${formatINR(s.pend)}</td>
+          ${showMk ? `<td class="num">${formatINR(s.markup)}</td>` : ''}</tr>`;
+      }).join('');
+      let detail = '';
+      if (sel) {
+        const list = byMonth[sel].slice().sort((a, b) => String(bookingCreatedDate(b)).localeCompare(String(bookingCreatedDate(a))));
+        const ids = new Set(list.map(f => f.id));
+        detail = `<div style="margin-top:16px;"><b>${htmlEscape(monthLabel(sel))} bookings</b>
+          <div class="tbl-wrapper" style="margin-top:8px;"><table><thead><tr><th>Booking</th><th>Client</th><th class="num">Price</th><th class="num">Received</th><th class="num">Balance</th><th></th></tr></thead><tbody>
+          ${list.map(f => {
+            const inPkg = !!f.parentId && ids.has(f.parentId);
+            const rec = (f.receipts || []).reduce((a, r) => a + receiptAmt(r), 0);
+            return `<tr><td class="mono">${htmlEscape(f.id)}</td><td>${htmlEscape(f.client || '')}</td>
+              <td class="num">${inPkg ? '<small class="text-muted">in package</small>' : formatINR(f.sell)}</td>
+              <td class="num">${inPkg ? '—' : formatINR(rec)}</td><td class="num">${inPkg ? '—' : balanceInfo(f).html}</td>
+              <td><button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('prev-months-modal').remove(); openBookingFile('${htmlEscape(f.id)}')">Open</button></td></tr>`;
+          }).join('')}</tbody></table></div></div>`;
+      }
+      wrap.innerHTML = `
+        <div style="background:#fff; border-radius:14px; max-width:820px; width:100%; padding:24px; box-shadow:0 20px 60px rgba(0,0,0,0.3); max-height:90dvh; overflow:auto;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+            <b style="font-size:17px;">📅 Previous months</b>
+            <button type="button" class="btn btn-outline btn-sm" id="pm-close">Close</button>
+          </div>
+          <p style="font-size:13px; color:#64748B; margin:4px 0 12px;">Bookings are grouped by the month they were made. Click a month to see its bookings.</p>
+          ${keys.length ? `<div class="tbl-wrapper"><table><thead><tr><th>Month</th><th class="num">Bookings</th><th class="num">Total sold</th><th class="num">Received</th><th class="num">Pending</th>${showMk ? '<th class="num">Markup</th>' : ''}</tr></thead><tbody>${rows}</tbody></table></div>`
+            : '<p style="color:var(--text-muted);">No bookings from earlier months yet.</p>'}
+          ${detail}
+        </div>`;
+      document.body.appendChild(wrap);
+      const close = () => wrap.remove();
+      wrap.querySelector('#pm-close').onclick = close;
+      wrap.addEventListener('click', e => { if (e.target === wrap) close(); });
+      wrap.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
     }
 
     async function saveMyAccount() {

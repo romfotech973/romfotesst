@@ -173,7 +173,79 @@ function renderAccessRulesPage(container) {
         <button class="btn btn-outline btn-sm" style="color:#DC2626; border-color:#FCA5A5;" onclick="deleteStaffAccount('${un}')">Delete account</button>`}
       </div></td></tr>`;}).join('')}</tbody></table></div>
     <div id="staff-editor" style="margin-top:20px"></div>
+    <div class="sec-card" style="margin-top:24px;">
+      <div class="sec-head"><div class="sec-title">🛟 Data Backups</div>
+        <button class="btn btn-primary btn-sm" onclick="downloadDataBackup()">⬇ Download all data now</button></div>
+      <div class="sec-body">
+        <p style="font-size:13px; color:var(--text-muted); margin:0 0 10px;">The server keeps a copy of the data automatically: the first save of every day, and before any save that has fewer bookings than before. Copies are kept for 90 days. Restoring only <b>adds back bookings that are missing</b>; it never overwrites what is there now.</p>
+        <div id="backup-list">Loading backups…</div>
+      </div>
+    </div>
     <div style="margin-top:30px"><button class="btn btn-outline" style="color:#DC2626; border-color:#FCA5A5;" onclick="resetAllData()">⚠️ Reset All Data (Keep Shahinsha)</button></div>`;
+  loadBackupList();
+}
+
+/* ---------- data backups ---------- */
+function saveJsonFile(name, obj) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function downloadDataBackup() {
+  if (!requireAdmin()) return;
+  refreshFromStorage();
+  saveJsonFile('romford-data-' + localDate() + '.json', { savedAt: Date.now(), bookings: DB.bookings.length, db: DB });
+  showToast('Backup downloaded (' + DB.bookings.length + ' bookings)');
+}
+async function loadBackupList() {
+  const box = document.getElementById('backup-list');
+  if (!box) return;
+  if (typeof cloudEnabled !== 'function' || !cloudEnabled() || !cloudToken()) { box.textContent = 'Server backups are available when the portal is used online.'; return; }
+  try {
+    const res = await fetch('/api/backup', { headers: cloudHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not load backups.');
+    const list = data.backups || [];
+    if (!list.length) { box.textContent = 'No server backups yet. The first one is made at the next save after today\'s first.'; return; }
+    box.innerHTML = '<div class="tbl-wrapper"><table><thead><tr><th>Saved</th><th>Why</th><th class="num">Bookings</th><th>Actions</th></tr></thead><tbody>' +
+      list.slice(0, 60).map(e => `<tr><td>${htmlEscape(new Date(e.savedAt).toLocaleString('en-GB'))}</td>
+        <td>${e.reason === 'removed' ? '<span class="badge badge-warning">Before bookings were removed</span>' : '<span class="badge badge-muted">Daily copy</span>'}</td>
+        <td class="num">${+e.bookings || 0}</td>
+        <td><div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="btn btn-outline btn-sm" onclick="downloadServerBackup('${htmlEscape(e.key)}')">Download</button>
+          <button class="btn btn-outline btn-sm" onclick="restoreMissingFromBackup('${htmlEscape(e.key)}')">Restore missing bookings</button>
+        </div></td></tr>`).join('') + '</tbody></table></div>';
+  } catch (err) { box.textContent = String(err.message || err); }
+}
+async function fetchServerBackup(key) {
+  const res = await fetch('/api/backup?key=' + encodeURIComponent(key), { headers: cloudHeaders(), cache: 'no-store' });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Could not open this backup.');
+  return data;
+}
+async function downloadServerBackup(key) {
+  if (!requireAdmin()) return;
+  try {
+    const b = await fetchServerBackup(key);
+    saveJsonFile('romford-backup-' + new Date(b.savedAt).toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.json', b);
+  } catch (err) { alert(err.message || err); }
+}
+// Adds back bookings that exist in a backup but not now. Existing bookings are never changed.
+async function restoreMissingFromBackup(key) {
+  if (!requireAdmin()) return;
+  try {
+    const b = await fetchServerBackup(key);
+    refreshFromStorage();
+    const have = new Set(DB.bookings.map(x => x.id));
+    const missing = ((b.db && b.db.bookings) || []).filter(x => x && x.id && !have.has(x.id));
+    if (!missing.length) { alert('Nothing is missing: every booking in this backup is already in the portal.'); return; }
+    if (!confirm('Add back ' + missing.length + ' booking(s) from this backup? Existing bookings are not changed.')) return;
+    missing.forEach(x => DB.bookings.push(x));
+    addLog(currentUser, 'Super Admin', 'System', 'Bookings restored from backup', missing.length + ' booking(s) added back');
+    if (saveData()) { showToast(missing.length + ' booking(s) restored'); renderMain(); }
+  } catch (err) { alert(err.message || err); }
 }
 function saveAccessRules() {
   if (!requireAdmin()) return;

@@ -18,6 +18,7 @@ export const KEY_DB = "romford_cloud_db";
 export const KEY_USERS = "romford_cloud_users";
 export const KEY_REQUESTS = "romford_cloud_requests";
 export const KEY_UPDATED = "romford_cloud_updated_at";
+export const KEY_BACKUP_INDEX = "romford_backup_index";
 
 export const ROLES = ["sales", "ops", "accounts", "admin"];
 export const USERNAME_RE = /^[a-z0-9_.-]{2,50}$/i;
@@ -63,6 +64,37 @@ export function parseStored(raw) {
 
 export async function getJSON(key) { return parseStored(await redis(["GET", key])); }
 export async function setJSON(key, value) { await redis(["SET", key, JSON.stringify(value)]); }
+
+/* ---------- backups ----------
+ * Before the shared data is overwritten, the previous copy is kept so nothing is ever lost:
+ *  - "daily": the first save of each day keeps the data as it was.
+ *  - "removed": any save that has fewer bookings than before keeps the data as it was (at most one a minute).
+ * Snapshots are kept for 90 days. An index key lists them so the admin can download or restore from them.
+ */
+const BACKUP_TTL_S = 90 * 24 * 60 * 60;
+const BACKUP_MAX = 400;
+export async function backupBeforeSave(prev, next) {
+  if (!prev || !Array.isArray(prev.bookings) || !prev.bookings.length) return null;
+  const now = Date.now();
+  const today = new Date(now).toISOString().slice(0, 10);
+  let index = (await getJSON(KEY_BACKUP_INDEX)) || [];
+  if (!Array.isArray(index)) index = [];
+  const prevCount = prev.bookings.length;
+  const nextCount = next && Array.isArray(next.bookings) ? next.bookings.length : 0;
+  let reason = null;
+  if (nextCount < prevCount) {
+    const lastRemoved = index.find(e => e.reason === "removed");
+    if (!lastRemoved || now - lastRemoved.savedAt > 60 * 1000) reason = "removed";
+  }
+  if (!reason && !index.some(e => e.date === today)) reason = "daily";
+  if (!reason) return null;
+  const key = `romford_backup_${reason}_${now}`;
+  await redis(["SET", key, JSON.stringify({ savedAt: now, reason, bookings: prevCount, db: prev }), "EX", String(BACKUP_TTL_S)]);
+  index.unshift({ key, savedAt: now, date: today, reason, bookings: prevCount });
+  index = index.filter(e => now - e.savedAt < BACKUP_TTL_S * 1000).slice(0, BACKUP_MAX);
+  await setJSON(KEY_BACKUP_INDEX, index);
+  return key;
+}
 
 export async function touchUpdated() {
   const now = Date.now();

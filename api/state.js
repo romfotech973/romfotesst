@@ -10,7 +10,7 @@
  */
 import {
   KEY_DB, KEY_USERS, KEY_REQUESTS, KEY_UPDATED, ROLES, USERNAME_RE, storeConfig, getJSON, setJSON,
-  touchUpdated, loadServerUsers, findUser, authenticate, hashPassword, publicUser, readBody, noStore
+  touchUpdated, backupBeforeSave, loadServerUsers, findUser, authenticate, hashPassword, publicUser, readBody, noStore
 } from "./_lib.js";
 
 // Applies an admin's edited staff list while keeping existing password hashes.
@@ -58,7 +58,11 @@ export default async function handler(req, res) {
 
     if (req.method === "POST") {
       const body = readBody(req);
-      if (body.db !== undefined) await setJSON(KEY_DB, body.db);
+      if (body.db !== undefined) {
+        // Keep the previous copy first; a failed backup must never block saving work.
+        try { await backupBeforeSave(await getJSON(KEY_DB), body.db); } catch (_) {}
+        await setJSON(KEY_DB, body.db);
+      }
       if (body.requests !== undefined) await setJSON(KEY_REQUESTS, body.requests);
       if (body.users !== undefined && me.role === "admin" && Array.isArray(body.users)) {
         const next = mergeUsers(body.users, users);
