@@ -1073,6 +1073,79 @@
       return out;
     }
 
+    // Airlines (from the World Airline Directory PDF): "Name|Country|IATA".
+    const AIRLINE_DATA = "Air India|India|AI\nAir India Express|India|IX\nIndiGo|India|6E\nAkasa Air|India|QP\nSpiceJet|India|SG\nSriLankan Airlines|Sri Lanka|UL\nBiman Bangladesh Airlines|Bangladesh|BG\nUS-Bangla Airlines|Bangladesh|BS\nPakistan International Airlines|Pakistan|PK\nAirblue|Pakistan|PA\nNepal Airlines|Nepal|RA\nHimalaya Airlines|Nepal|H9\nChina Southern Airlines|China|CZ\nChina Eastern Airlines|China|MU\nAir China|China|CA\nHainan Airlines|China|HU\nCathay Pacific|Hong Kong|CX\nHong Kong Airlines|Hong Kong|HX\nEVA Air|Taiwan|BR\nChina Airlines|Taiwan|CI\nJapan Airlines|Japan|JL\nAll Nippon Airways (ANA)|Japan|NH\nPeach Aviation|Japan|MM\nKorean Air|South Korea|KE\nAsiana Airlines|South Korea|OZ\nJeju Air|South Korea|7C\nSingapore Airlines|Singapore|SQ\nScoot|Singapore|TR\nMalaysia Airlines|Malaysia|MH\nAirAsia|Malaysia|AK\nBatik Air Malaysia|Malaysia|OD\nThai Airways|Thailand|TG\nBangkok Airways|Thailand|PG\nThai AirAsia|Thailand|FD\nVietnam Airlines|Vietnam|VN\nVietJet Air|Vietnam|VJ\nPhilippine Airlines|Philippines|PR\nCebu Pacific|Philippines|5J\nGaruda Indonesia|Indonesia|GA\nLion Air|Indonesia|JT\nBatik Air|Indonesia|ID\nRoyal Brunei Airlines|Brunei|BI\nAir New Zealand|New Zealand|NZ\nQantas|Australia|QF\nVirgin Australia|Australia|VA\nJetstar Airways|Australia|JQ\nBritish Airways|United Kingdom|BA\nVirgin Atlantic|United Kingdom|VS\neasyJet|United Kingdom|U2\nRyanair|Ireland|FR\nAer Lingus|Ireland|EI\nLufthansa|Germany|LH\nEurowings|Germany|EW\nAir France|France|AF\nTransavia France|France|TO\nKLM|Netherlands|KL\nKLM Cityhopper|Netherlands|WA\nSWISS|Switzerland|LX\nAustrian Airlines|Austria|OS\nBrussels Airlines|Belgium|SN\nTUI Airways|United Kingdom|TOM\nIberia|Spain|IB\nVueling|Spain|VY\nAir Europa|Spain|UX\nTAP Air Portugal|Portugal|TP\nTurkish Airlines|Türkiye|TK\nPegasus Airlines|Türkiye|PC\nAJet|Türkiye|VF\nAegean Airlines|Greece|A3\nOlympic Air|Greece|OA\nITA Airways|Italy|AZ\nWizz Air|Hungary|W6\nLOT Polish Airlines|Poland|LO\nFinnair|Finland|AY\nSAS|Scandinavia|SK\nNorwegian Air Shuttle|Norway|DY\nIcelandair|Iceland|FI\nTAROM|Romania|RO\nAir Serbia|Serbia|JU\nCroatia Airlines|Croatia|OU\nAzerbaijan Airlines|Azerbaijan|J2\nAeroflot|Russia|SU\nEmirates|United Arab Emirates|EK\nEtihad Airways|United Arab Emirates|EY\nflydubai|United Arab Emirates|FZ\nAir Arabia|United Arab Emirates|G9\nQatar Airways|Qatar|QR\nOman Air|Oman|WY\nSalamAir|Oman|OV\nKuwait Airways|Kuwait|KU\nJazeera Airways|Kuwait|J9\nGulf Air|Bahrain|GF\nSaudia|Saudi Arabia|SV\nflynas|Saudi Arabia|XY\nRoyal Jordanian|Jordan|RJ\nEL AL|Israel|LY\nMiddle East Airlines|Lebanon|ME\nEgyptair|Egypt|MS\nAir Cairo|Egypt|SM\nRoyal Air Maroc|Morocco|AT\nEthiopian Airlines|Ethiopia|ET\nKenya Airways|Kenya|KQ\nRwandAir|Rwanda|WB\nSouth African Airways|South Africa|SA\nAirlink|South Africa|4Z\nAir Peace|Nigeria|P4\nAfrica World Airlines|Ghana|AW\nTunisair|Tunisia|TU\nAir Algérie|Algeria|AH\nAir Mauritius|Mauritius|MK\nAir Seychelles|Seychelles|HM\nAmerican Airlines|United States|AA\nDelta Air Lines|United States|DL\nUnited Airlines|United States|UA\nSouthwest Airlines|United States|WN\nAlaska Airlines|United States|AS\nJetBlue|United States|B6\nSpirit Airlines|United States|NK\nFrontier Airlines|United States|F9\nAir Canada|Canada|AC\nWestJet|Canada|WS\nAeromexico|Mexico|AM\nVolaris|Mexico|Y4\nCopa Airlines|Panama|CM\nAvianca|Colombia|AV\nLATAM Airlines|Chile / Latin America|LA\nAzul Brazilian Airlines|Brazil|AD\nGOL Linhas Aéreas|Brazil|G3\nAerolineas Argentinas|Argentina|AR\nJetSMART|Chile / South America|JA\nCaribbean Airlines|Trinidad and Tobago|BW\nBahamasair|Bahamas|UP";
+    var __AIRLINES = null;
+    function airlineIndex() {
+      if (__AIRLINES) return __AIRLINES;
+      __AIRLINES = AIRLINE_DATA.split("\n").map(function (l) { var p = l.split("|"); return { name: p[0], country: p[1], code: p[2] }; }).filter(function (a) { return a.name && a.code; });
+      return __AIRLINES;
+    }
+    function airlineLabel(a) { return a.name + " (" + a.code + ")"; }
+    function airlineSearch(q, limit) {
+      q = String(q || "").trim().toLowerCase().replace(/\s*\([a-z0-9]{2,3}\)\s*$/, "");
+      if (!q) return [];
+      var res = [];
+      airlineIndex().forEach(function (a) {
+        var n = a.name.toLowerCase(), c = a.code.toLowerCase(), k = a.country.toLowerCase(), s = -1;
+        if (c === q) s = 0; else if (n === q) s = 1; else if (n.indexOf(q) === 0) s = 2;
+        else if (n.split(/[\s()\-]+/).some(function (w) { return w.indexOf(q) === 0; })) s = 3;
+        else if (n.indexOf(q) > -1) s = 4; else if (k.indexOf(q) === 0) s = 5;
+        if (s >= 0) res.push({ s: s, a: a });
+      });
+      res.sort(function (x, y) { return x.s - y.s || x.a.name.localeCompare(y.a.name); });
+      return res.slice(0, limit || 8).map(function (r) { return { city: r.a.name, code: r.a.code, country: r.a.country, value: airlineLabel(r.a) }; });
+    }
+    // A typed airline that matches the list (by name or code) is stored in the standard form "Name (CODE)".
+    function airlineCanonical(s) {
+      s = String(s || "").trim(); if (!s) return "";
+      var low = s.toLowerCase().replace(/\s*\([a-z0-9]{2,3}\)\s*$/, ""), hit = null;
+      airlineIndex().forEach(function (a) { if (!hit && (a.name.toLowerCase() === low || a.code.toLowerCase() === low)) hit = a; });
+      return hit ? airlineLabel(hit) : s;
+    }
+    // Booking portals and fare categories staff have typed before (shared: they come from the saved flights).
+    const PORTAL_SEEDS = ["Akbar", "Riya", "TBO"];
+    function portalOptions() {
+      var m = {};
+      PORTAL_SEEDS.forEach(function (n) { m[n.toLowerCase()] = { name: n, n: 0 }; });
+      (DB.bookings || []).forEach(function (b) {
+        var s = b.service === "flight" ? String(b.supplier || "").trim() : "";
+        if (!s) return; var k = s.toLowerCase();
+        if (m[k]) m[k].n++; else m[k] = { name: s, n: 1 };
+      });
+      return Object.keys(m).map(function (k) { return m[k]; }).sort(function (a, b) { return b.n - a.n || a.name.localeCompare(b.name); }).map(function (x) { return x.name; });
+    }
+    function portalSearch(q, limit) {
+      q = String(q || "").trim().toLowerCase();
+      var all = portalOptions().filter(function (n) { return !q || n.toLowerCase().indexOf(q) > -1; });
+      all.sort(function (a, b) { return (a.toLowerCase().indexOf(q) === 0 ? 0 : 1) - (b.toLowerCase().indexOf(q) === 0 ? 0 : 1); });
+      if (all.length === 1 && all[0].toLowerCase() === q) return [];
+      return all.slice(0, limit || 8).map(function (n) { return { city: n, code: "", country: "", value: n }; });
+    }
+    function portalCanonical(s) {
+      s = String(s || "").trim().replace(/\s+/g, " "); if (!s) return "";
+      var hit = portalOptions().find(function (n) { return n.toLowerCase() === s.toLowerCase(); });
+      return hit || s;
+    }
+    function fareTypeCustoms(current) {
+      var seen = {}, out = [];
+      (DB.bookings || []).map(function (b) { return b.service === "flight" ? b.fareType : ""; }).concat([current]).forEach(function (v) {
+        v = String(v || "").trim(); var k = v.toLowerCase();
+        if (!v || k === "portal" || k === "group" || seen[k]) return; seen[k] = 1; out.push(v);
+      });
+      return out.sort(function (a, b) { return a.localeCompare(b); });
+    }
+    function fareTypeCanonical(s) {
+      s = String(s || "").trim().replace(/\s+/g, " ").slice(0, 40); var k = s.toLowerCase();
+      if (!s) return ""; if (k === "portal" || k === "group") return k;
+      return fareTypeCustoms("").find(function (n) { return n.toLowerCase() === k; }) || s;
+    }
+    function fareTypeOnChange(sel) {
+      var box = document.getElementById("bf-faretype-new"); if (!box) return;
+      box.style.display = sel.value === "__other" ? "" : "none";
+      if (sel.value === "__other") box.focus();
+    }
+
     function _taLev(a, b) {
       var m = a.length, n = b.length;
       if (Math.abs(m - n) > 2) return 99;
@@ -1148,8 +1221,9 @@
       clearTimeout(airportHideTimer);
       var box = _taBox();
       var q = String(input.value || "").trim();
-      var list = airportSearch(q, 8);
-      if (!q || !list.length) { box.style.display = "none"; box._list = []; return; }
+      var kind = input.getAttribute("data-ta") || "airport";
+      var list = kind === "airline" ? airlineSearch(q, 8) : kind === "portal" ? portalSearch(q, 8) : airportSearch(q, 8);
+      if ((!q && kind !== "portal") || !list.length) { box.style.display = "none"; box._list = []; return; }
       box._list = list;
       box._activeIndex = -1;
       box._inputId = input.id;
@@ -1158,7 +1232,7 @@
         var a = list[i];
         html += '<div class="ta-item" onpointerdown="taPickIndex(' + i + ')">'
               + '<span class="ta-city">' + _taEsc(a.city) + '</span>'
-              + '<span class="ta-code">' + a.code + '</span>'
+              + '<span class="ta-code">' + _taEsc(a.code) + '</span>'
               + '<span class="ta-ctry">' + _taEsc(a.country) + '</span></div>';
       }
       box.innerHTML = html;
@@ -1190,7 +1264,7 @@
       var a = box && box._list ? box._list[idx] : null;
       if (!a) return;
       var el = document.getElementById(box._inputId);
-      if (el) { el.value = a.city + " (" + a.code + ")"; el.focus(); el.dispatchEvent(new Event("input", {bubbles:true})); }
+      if (el) { el.value = a.value || (a.city + " (" + a.code + ")"); el.focus(); el.dispatchEvent(new Event("input", {bubbles:true})); }
       box.style.display = "none";
       if (currentEditingFileId) __bookingDirty = true;
     }
@@ -1201,7 +1275,7 @@
       const box=document.getElementById('__ta_box');
       if(!box || box.contains(event.target instanceof Node ? event.target : null)) return;
       const input=document.activeElement;
-      if(input && (input.id==='bf-from' || input.id==='bf-to')) taShow(input);
+      if(input && (input.id==='bf-from' || input.id==='bf-to' || input.id==='bf-airline' || input.id==='bf-supplier')) taShow(input);
       else taHide();
     }, true);
 
@@ -2906,8 +2980,8 @@
               </select>
             </div>
             <div class="form-group">
-              <label>Airline Preferred</label>
-              <input type="text" id="bf-airline" class="form-control" value="${htmlEscape(f.airline || "")}" placeholder="e.g. Emirates, Air India">
+              <label>Airline Preferred *</label>
+              <input type="text" id="bf-airline" data-ta="airline" class="form-control" value="${htmlEscape(f.airline || "")}" placeholder="Search airline (e.g. Emirates or EK)" autocomplete="off" onkeydown="taKeydown(event)" oninput="taShow(this)" onfocus="taShow(this)" onblur="taHideSoon()">
             </div>
             <div class="form-group">
               <label>No. of Passengers *</label>
@@ -3070,10 +3144,13 @@
             <div class="form-grid-4">
               <div class="form-group">
                 <label>Fare Category</label>
-                <select id="bf-faretype" class="form-control">
+                <select id="bf-faretype" class="form-control" onchange="fareTypeOnChange(this)">
                   <option value="portal" ${f.fareType === "portal" ? "selected" : ""}>Portal Fare (Akbar/Riya/TBO)</option>
                   <option value="group" ${f.fareType === "group" ? "selected" : ""}>Group Fare (Reservation Head)</option>
+                  ${fareTypeCustoms(f.fareType).map(n => `<option value="${htmlEscape(n)}" ${String(f.fareType || '').toLowerCase() === n.toLowerCase() ? "selected" : ""}>${htmlEscape(n)}</option>`).join('')}
+                  <option value="__other">Other (type new)…</option>
                 </select>
+                <input type="text" id="bf-faretype-new" class="form-control" maxlength="40" style="display:none; margin-top:6px;" placeholder="Type the new fare category">
               </div>
               <div class="form-group">
                 <label>Ticket Status</label>
@@ -3092,8 +3169,8 @@
               </div>
             </div>
             <div class="form-grid-3" style="margin-top:12px">
-              <div class="form-group"><label>Booking Portal / Supplier</label><input id="bf-supplier" class="form-control" value="${htmlEscape(f.supplier || '')}" placeholder="Akbar, Riya, TBO..."></div>
-              <div class="form-group"><label>Net Fare / Supplier Cost (INR)</label><input id="bf-flightcost" type="number" min="0" step="0.01" class="form-control" value="${+f.cost || ''}"></div>
+              <div class="form-group"><label>Booking Portal / Supplier *</label><input id="bf-supplier" data-ta="portal" class="form-control" value="${htmlEscape(f.supplier || '')}" placeholder="Akbar, Riya, TBO..." autocomplete="off" onkeydown="taKeydown(event)" oninput="taShow(this)" onfocus="taShow(this)" onblur="taHideSoon()"></div>
+              <div class="form-group"><label>Net Fare / Supplier Cost (INR) *</label><input id="bf-flightcost" type="number" min="0" step="0.01" class="form-control" value="${+f.cost || ''}"></div>
               <div class="form-group"><label>Customer (C/O)</label><input id="bf-careofficer" class="form-control" value="${htmlEscape(f.careOfficer || '')}" placeholder="Customer care officer name"></div>
             </div>
             ${(() => {
@@ -3554,6 +3631,9 @@
         if (f.from && f.to && f.from.trim().toLowerCase()===f.to.trim().toLowerCase()) missing.push('Different origin and destination');
         if (f.tripType==='Return' && !f.ret) missing.push('Return Date');
         if (f.ret && f.depart && f.ret<f.depart) missing.push('Return date must be on or after departure');
+        if (document.getElementById('bf-airline') && !String(f.airline || '').trim()) missing.push('Airline Preferred');
+        if (can('costing') && document.getElementById('bf-supplier') && !String(f.supplier || '').trim()) missing.push('Booking Portal / Supplier');
+        if (can('costing') && document.getElementById('bf-flightcost') && !(+f.cost > 0)) missing.push('Net Fare / Supplier Cost');
       } else if (f.service === 'tour') {
         if (!String(f.dest || '').trim()) missing.push('Destination');
       } else if (f.service === 'hotel') {
@@ -3703,7 +3783,7 @@
         if (has("bf-from")) f.from = txt("bf-from") || "";
         if (has("bf-to")) f.to = txt("bf-to") || "";
         if (has("bf-depart")) f.depart = val("bf-depart") || "";
-        if (has("bf-airline")) f.airline = txt("bf-airline") || "";
+        if (has("bf-airline")) f.airline = airlineCanonical(txt("bf-airline"));
         if (has("bf-pax")) f.pax = Math.max(1, +val("bf-pax") || 1);
         if (has("bf-triptype")) f.tripType = val("bf-triptype") || "Return";
 
@@ -3720,7 +3800,11 @@
         if (has("bf-ticketno")) f.ticketNo = txt("bf-ticketno") || "";
         if (has("bf-careofficer")) f.careOfficer = txt("bf-careofficer") || "";
         if (has("bf-pnr")) f.pnr = txt("bf-pnr") || "";
-        if (has("bf-faretype")) f.fareType = val("bf-faretype") || f.fareType || "portal";
+        if (has("bf-faretype")) {
+          let ft = val("bf-faretype");
+          if (ft === "__other") ft = fareTypeCanonical(txt("bf-faretype-new"));
+          f.fareType = ft || f.fareType || "portal";
+        }
         if (has("bf-ticketstatus")) {
           f.ticketStatus = val("bf-ticketstatus") || f.ticketStatus || "Not issued";
           if (f.ticketStatus === "Issued" && !f.issueDate) f.issueDate = localDate();
@@ -3819,7 +3903,7 @@
       }
       if (can('costing') && f.service==='flight') {
         if (has('bf-flightcost')) f.cost=Math.max(0,+val('bf-flightcost')||0);
-        if (has('bf-supplier')) f.supplier=txt('bf-supplier');
+        if (has('bf-supplier')) f.supplier=portalCanonical(txt('bf-supplier'));
         f.costPending=!(f.cost>0);
       }
       if (f.service === 'other') {
