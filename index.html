@@ -2626,7 +2626,7 @@
 
             <!-- Add Payment Form -->
             <div style="background:#F8FAFC; padding:12px; border-radius:var(--radius-sm); border:1px solid var(--border);${f.parentId ? 'display:none;' : ''}">
-              <b style="display:block; margin-bottom:8px; font-size:12px; color:var(--brand);">+ Record Client Payment / Advance:</b>
+              <b style="display:block; margin-bottom:8px; font-size:12px; color:var(--brand);">+ Record Client Payment / Advance: ${isAdmin() ? '<button type="button" class="btn btn-outline btn-sm" style="margin-left:8px;" onclick="openManageBanks()">🏦 Manage banks</button>' : ''}</b>
               <div id="pay-rows">${paymentRowHtml('', false)}</div>
               <div style="margin-top:8px;"><button type="button" class="btn btn-outline btn-sm" onclick="addPaymentRow()">+ Add another payment</button></div>
               <div style="margin-top:10px; text-align:right; font-size:12px; color:#64748B;">Enter one or more payments above, then click <b>💾 Save All Changes</b> to record them all. Received and pending amounts update automatically.</div>
@@ -3168,8 +3168,9 @@
                 <input type="text" id="bf-ticketno" class="form-control" value="${htmlEscape(f.ticketNo || "")}" placeholder="e.g. EK-176-000000000">
               </div>
             </div>
-            <div class="form-grid-3" style="margin-top:12px">
+            <div class="form-grid-4" style="margin-top:12px">
               <div class="form-group"><label>Booking Portal / Supplier *</label><input id="bf-supplier" data-ta="portal" class="form-control" value="${htmlEscape(f.supplier || '')}" placeholder="Akbar, Riya, TBO..." autocomplete="off" onkeydown="taKeydown(event)" oninput="taShow(this)" onfocus="taShow(this)" onblur="taHideSoon()"></div>
+              <div class="form-group"><label>Portal Booking Date *</label><input id="bf-portaldate" type="date" class="form-control" value="${htmlEscape(f.portalDate || localDate())}"></div>
               <div class="form-group"><label>Net Fare / Supplier Cost (INR) *</label><input id="bf-flightcost" type="number" min="0" step="0.01" class="form-control" value="${+f.cost || ''}"></div>
               <div class="form-group"><label>Customer (C/O)</label><input id="bf-careofficer" class="form-control" value="${htmlEscape(f.careOfficer || '')}" placeholder="Customer care officer name"></div>
             </div>
@@ -3467,8 +3468,49 @@
       const _svcLabel = (f.service === "tour" ? "Tour" : f.service === "flight" ? "Flight" : f.service === "hotel" ? "Hotel" : f.service === "visa" ? "Visa" : "Other Service");
       const _dmcPart = (f.service === "tour" && f.salesKnows && f.dmcName) ? ("DMC: " + f.dmcName + (f.dmcNet ? (" · Net: " + formatINR(f.dmcNet)) : "")) : "";
       const _dmcCol = (f.service === "tour" && f.salesKnows && f.dmcName) ? (f.dmcName + (f.dmcNet ? (" · " + formatINR(f.dmcNet)) : "")) : "";
-      const _detail = [f.client, (f.careOfficer ? "C/O: " + f.careOfficer : ""), _svcLabel, (f.service === "other" ? f.what : ""), (f.service === "tour" ? f.dest : ""), (f.service === "flight" ? ((f.from||"") + (f.to ? ("-"+f.to) : "")) : ""), _dmcPart].filter(Boolean).join(" · ");
+      const _detail = [f.client, (f.careOfficer ? "C/O: " + f.careOfficer : ""), _svcLabel, (f.service === "other" ? f.what : ""), (f.service === "tour" ? f.dest : ""), (f.service === "flight" ? ((f.from||"") + (f.to ? ("-"+f.to) : "")) : ""), (f.service === "flight" && f.portalDate ? "Portal booked " + f.portalDate.split("-").reverse().join("-") + (f.supplier ? " (" + f.supplier + ")" : "") : ""), _dmcPart].filter(Boolean).join(" · ");
       return { detail: _detail, dmc: _dmcCol };
+    }
+
+
+    // Payment modes are banks. Admin keeps the list (shared with everyone); old receipts keep whatever mode they had.
+    const DEFAULT_BANKS = ['IndusInd Bank', 'Axis Bank', 'RBI Bank'];
+    function bankList() {
+      const l = Array.isArray(DB.banks) ? DB.banks.map(x => String(x || '').trim()).filter(Boolean) : [];
+      return l.length ? l : DEFAULT_BANKS.slice();
+    }
+    function bankOptionsHtml(selected) {
+      const l = bankList(); if (selected && !l.includes(selected)) l.push(selected);
+      return l.map(b => `<option${b === selected ? ' selected' : ''}>${htmlEscape(b)}</option>`).join('');
+    }
+    function refreshBankSelects() {
+      document.querySelectorAll('.np-mode').forEach(sel => { const v = sel.value; sel.innerHTML = bankOptionsHtml(bankList().includes(v) ? v : bankList()[0]); });
+    }
+    function openManageBanks() {
+      if (!isAdmin()) { alert('Only admin can add or remove banks.'); return; }
+      const old = document.getElementById('banks-modal'); if (old) old.remove();
+      const wrap = document.createElement('div'); wrap.id = 'banks-modal';
+      wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.5); z-index:410; display:flex; align-items:center; justify-content:center; padding:16px;';
+      const draw = () => {
+        const l = bankList();
+        wrap.innerHTML = `<div style="background:#fff; border-radius:14px; max-width:420px; width:100%; padding:22px; box-shadow:0 20px 60px rgba(0,0,0,0.3);">
+          <b style="display:block; font-size:17px; margin-bottom:4px;">🏦 Payment banks</b>
+          <p style="font-size:13px; color:#64748B; margin:0 0 12px;">These are the choices in Record Client Payment. Payments already recorded are not changed.</p>
+          ${l.map((b, i) => `<div style="display:flex; justify-content:space-between; align-items:center; padding:7px 0; border-bottom:1px solid #E2E8F0;"><span>${htmlEscape(b)}</span>${l.length > 1 ? `<button type="button" class="btn btn-outline btn-sm" data-rm="${i}">Remove</button>` : ''}</div>`).join('')}
+          <div style="display:flex; gap:8px; margin-top:12px;"><input id="bank-new" class="form-control" maxlength="40" placeholder="New bank name" style="flex:1;"><button type="button" class="btn btn-primary btn-sm" id="bank-add">Add</button></div>
+          <div style="text-align:right; margin-top:14px;"><button type="button" class="btn btn-outline" id="bank-close">Done</button></div></div>`;
+        wrap.querySelectorAll('[data-rm]').forEach(btn => btn.onclick = () => { const x = bankList(); x.splice(+btn.dataset.rm, 1); DB.banks = x; saveData(); refreshBankSelects(); draw(); });
+        const add = () => {
+          const v = String(wrap.querySelector('#bank-new').value || '').trim().replace(/\s+/g, ' ');
+          if (!v) return; const x = bankList();
+          if (x.some(b => b.toLowerCase() === v.toLowerCase())) { alert('That bank is already in the list.'); return; }
+          x.push(v); DB.banks = x; saveData(); refreshBankSelects(); draw();
+        };
+        wrap.querySelector('#bank-add').onclick = add;
+        wrap.querySelector('#bank-new').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
+        wrap.querySelector('#bank-close').onclick = () => wrap.remove();
+      };
+      document.body.appendChild(wrap); draw();
     }
 
     // One line of the "Record Client Payment" form. The first line keeps the original ids; extra lines get a number.
@@ -3483,12 +3525,7 @@
             ${CURRENCIES.map(c => `<option value="${c}">${c}</option>`).join('')}
           </select>
         </div>
-        <select id="new-pay-mode${sfx}" class="form-control np-mode">
-          <option>UPI / GPay</option>
-          <option>Bank Transfer (IMPS/NEFT)</option>
-          <option>Cash</option>
-          <option>Card / POS Machine</option>
-        </select>
+        <select id="new-pay-mode${sfx}" class="form-control np-mode" title="Bank">${bankOptionsHtml(bankList()[0])}</select>
         <input type="text" id="new-pay-ref${sfx}" class="form-control np-ref" placeholder="UTR / Ref Number">
         <div style="display:flex; gap:6px; min-width:0;">
           <input type="text" id="new-pay-by${sfx}" class="form-control np-by" placeholder="Collected By" value="${htmlEscape(currentUser)}" style="min-width:0; flex:1;">
@@ -3517,7 +3554,7 @@
         if (!Number.isFinite(amt) || amt <= 0) continue;
         const date = q('np-date') ? q('np-date').value : localDate();
         if (!date) { alert("Enter the payment date before recording a receipt."); return false; }
-        const mode = q('np-mode') ? q('np-mode').value : "Cash";
+        const mode = q('np-mode') ? q('np-mode').value : bankList()[0];
         const ref = q('np-ref') ? q('np-ref').value.trim() : "";
         const collectedBy = (q('np-by') ? q('np-by').value.trim() : "") || currentUser;
         const currency = q('np-cur') && CURRENCIES.includes(q('np-cur').value) ? q('np-cur').value : 'INR';
@@ -3541,7 +3578,7 @@
       const r = f && f.receipts[idx];
       if (!r) return;
       const cur = receiptCur(r);
-      const modes = ['UPI / GPay', 'Bank Transfer (IMPS/NEFT)', 'Cash', 'Card / POS Machine'];
+      const modes = bankList();
       if (r.mode && !modes.includes(r.mode)) modes.push(r.mode);
       const wrap = document.createElement('div');
       wrap.id = 'edit-payment-modal';
@@ -3552,7 +3589,7 @@
           <p style="font-size:13px; color:#64748B; margin:0 0 14px;">${htmlEscape(f.id)}${can('verify') ? '' : ' · After a change, Accounts will check this payment again.'}</p>
           <div class="form-group"><label for="ep-date">Date</label><input type="date" id="ep-date" class="form-control" value="${htmlEscape(r.date || '')}" required></div>
           <div class="form-group"><label for="ep-amt">Amount (${htmlEscape(cur)})</label><input type="number" id="ep-amt" class="form-control" min="0.01" step="0.01" value="${receiptOrigAmt(r)}" required></div>
-          <div class="form-group"><label for="ep-mode">Payment mode</label><select id="ep-mode" class="form-control">${modes.map(m => `<option${m === r.mode ? ' selected' : ''}>${htmlEscape(m)}</option>`).join('')}</select></div>
+          <div class="form-group"><label for="ep-mode">Bank</label><select id="ep-mode" class="form-control">${modes.map(m => `<option${m === r.mode ? ' selected' : ''}>${htmlEscape(m)}</option>`).join('')}</select></div>
           <div class="form-group"><label for="ep-ref">UTR / Ref number</label><input id="ep-ref" class="form-control" value="${htmlEscape(r.ref || '')}"></div>
           <div class="form-group"><label for="ep-by">Collected by</label><input id="ep-by" class="form-control" value="${htmlEscape(r.by || '')}"></div>
           <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:12px;">
@@ -3633,6 +3670,7 @@
         if (f.ret && f.depart && f.ret<f.depart) missing.push('Return date must be on or after departure');
         if (document.getElementById('bf-airline') && !String(f.airline || '').trim()) missing.push('Airline Preferred');
         if (can('costing') && document.getElementById('bf-supplier') && !String(f.supplier || '').trim()) missing.push('Booking Portal / Supplier');
+        if (can('costing') && document.getElementById('bf-portaldate') && !f.portalDate) missing.push('Portal Booking Date');
         if (can('costing') && document.getElementById('bf-flightcost') && !(+f.cost > 0)) missing.push('Net Fare / Supplier Cost');
       } else if (f.service === 'tour') {
         if (!String(f.dest || '').trim()) missing.push('Destination');
@@ -3890,7 +3928,7 @@
         f.sell = base + (f.extrasOn ? otherExtrasTotal(f.extraCharges) : 0);
         if (f.parentId) f.flightPrice = f.sell; // referred service: its price is added to the package total
       }
-      if (!can('costing')) restore(['salesKnows','dmcName','dmcNet','cost','costPending','ourPrice','supplier','dmcCur','dmcFx','dmcInr','dmcRate']);
+      if (!can('costing')) restore(['salesKnows','dmcName','dmcNet','cost','costPending','ourPrice','supplier','portalDate','dmcCur','dmcFx','dmcInr','dmcRate']);
       if (!can('ticketing')) restore(['ticketNo','pnr','fareType','ticketStatus','issueDate','careOfficer']);
       if (can('invoice')) {
         if (has('bf-inv')) f.invoiceNo=txt('bf-inv');
@@ -3904,6 +3942,7 @@
       if (can('costing') && f.service==='flight') {
         if (has('bf-flightcost')) f.cost=Math.max(0,+val('bf-flightcost')||0);
         if (has('bf-supplier')) f.supplier=portalCanonical(txt('bf-supplier'));
+        if (has('bf-portaldate')) f.portalDate=val('bf-portaldate') || '';
         f.costPending=!(f.cost>0);
       }
       if (f.service === 'other') {
@@ -3944,7 +3983,7 @@
       const byEl = document.getElementById("new-pay-by");
       const date = dateEl ? dateEl.value : localDate();
       if (!date) { alert("Enter the payment date before recording a receipt."); return false; }
-      const mode = modeEl ? modeEl.value : "Cash";
+      const mode = modeEl ? modeEl.value : bankList()[0];
       const ref = refEl ? refEl.value.trim() : "";
       const collectedBy = (byEl ? byEl.value.trim() : "") || currentUser;
       const curEl = document.getElementById("new-pay-cur");
